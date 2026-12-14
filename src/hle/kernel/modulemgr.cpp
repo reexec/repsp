@@ -90,17 +90,20 @@ void HleLoadModule()
     uint32_t path_addr = recomp::Arg<uint32_t>(0);
     std::string path = ReadGuestCString(path_addr);
 
-    std::filesystem::path host_path;
+    runtime::VfsNode node;
     std::string normalized;
-    auto st = runtime::GetVfs().Resolve(path, false, &host_path, &normalized);
-    if (st != runtime::VfsResolveStatus::kOk || !std::filesystem::exists(host_path))
+    auto st = runtime::GetVfs().ResolveNode(path, false, &node, &normalized);
+    std::error_code ec;
+    const bool exists = st == runtime::VfsResolveStatus::kOk &&
+                        (node.IsImage() ? !node.entry.is_dir : std::filesystem::exists(node.host_path, ec));
+    if (!exists)
     {
         runtime::Log(runtime::LogLevel::kWarn, "[ModuleMgr] LoadModule missing: %s", path.c_str());
         recomp::Return(kSceKernelErrorErrnoEnoent);
         return;
     }
 
-    const std::string filename = host_path.filename().string();
+    const std::string filename = node.IsImage() ? node.entry.name : node.host_path.filename().string();
     const HleModuleEntry* hle_entry = LookupHleModule(filename);
     if (hle_entry == nullptr)
     {

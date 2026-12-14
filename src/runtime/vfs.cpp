@@ -54,7 +54,17 @@ void Vfs::Mount(const std::string& device, const std::filesystem::path& host_roo
     std::string key = NormalizeDeviceName(device);
     if (!key.empty())
     {
-        mounts_[key] = MountEntry{ host_root, read_only };
+        mounts_[key] = MountEntry{ host_root, nullptr, read_only };
+    }
+}
+
+void Vfs::MountImage(const std::string& device, std::shared_ptr<const module::IsoImage> image)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::string key = NormalizeDeviceName(device);
+    if (!key.empty() && image != nullptr)
+    {
+        mounts_[key] = MountEntry{ {}, std::move(image), true };
     }
 }
 
@@ -70,7 +80,15 @@ void Vfs::Clear()
     mounts_.clear();
 }
 
-VfsResolveStatus Vfs::Resolve(const std::string& guest_path, bool for_write, std::filesystem::path* out_host_path, std::string* out_normalized_guest_path) const
+std::shared_ptr<const module::IsoImage> Vfs::GetImage(const std::string& device) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = mounts_.find(NormalizeDeviceName(device));
+    return it == mounts_.end() ? nullptr : it->second.image;
+}
+
+VfsResolveStatus Vfs::Split(const std::string& guest_path, bool for_write, MountEntry* out_mount,
+                            std::vector<std::string>* out_parts, std::string* out_normalized_guest_path) const
 {
     if (guest_path.empty())
     {
@@ -86,7 +104,6 @@ VfsResolveStatus Vfs::Resolve(const std::string& guest_path, bool for_write, std
     const std::string device_key = NormalizeDeviceName(guest_path.substr(0, colon));
     const std::string raw_rest = guest_path.substr(colon + 1);
 
-    MountEntry mount;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = mounts_.find(device_key);
@@ -94,49 +111,28 @@ VfsResolveStatus Vfs::Resolve(const std::string& guest_path, bool for_write, std
         {
             return VfsResolveStatus::kNoSuchDevice;
         }
-        mount = it->second;
+        *out_mount = it->second;
     }
 
-    if (for_write && mount.read_only)
+    if (for_write && out_mount->read_only)
     {
         return VfsResolveStatus::kReadOnly;
     }
 
-    std::vector<std::string> parts;
+    std::vector<std::string>& parts = *out_parts;
+    parts.clear();
     std::string current_token;
-    for (char ch : raw_rest)
+    auto flush = [&]() -> bool
     {
-        if (ch == '/' || ch == '\\')
+        if (current_token.empty())
         {
-            if (!current_token.empty())
-            {
-                if (current_token == "..")
-                {
-                    if (parts.empty())
-                    {
-                        return VfsResolveStatus::kEscapesRoot;
-                    }
-                    parts.pop_back();
-                }
-                else if (current_token != ".")
-                {
-                    parts.push_back(current_token);
-                }
-                current_token.clear();
-            }
+            return true;
         }
-        else
-        {
-            current_token.push_back(ch);
-        }
-    }
-    if (!current_token.empty())
-    {
         if (current_token == "..")
         {
             if (parts.empty())
             {
-                return VfsResolveStatus::kEscapesRoot;
+                return false;
             }
             parts.pop_back();
         }
@@ -144,6 +140,26 @@ VfsResolveStatus Vfs::Resolve(const std::string& guest_path, bool for_write, std
         {
             parts.push_back(current_token);
         }
+        current_token.clear();
+        return true;
+    };
+    for (char ch : raw_rest)
+    {
+        if (ch == '/' || ch == '\\')
+        {
+            if (!flush())
+            {
+                return VfsResolveStatus::kEscapesRoot;
+            }
+        }
+        else
+        {
+            current_token.push_back(ch);
+        }
+    }
+    if (!flush())
+    {
+        return VfsResolveStatus::kEscapesRoot;
     }
 
     if (out_normalized_guest_path != nullptr)
@@ -159,8 +175,13 @@ VfsResolveStatus Vfs::Resolve(const std::string& guest_path, bool for_write, std
         }
         *out_normalized_guest_path = std::move(norm);
     }
+    return VfsResolveStatus::kOk;
+}
 
-    std::filesystem::path resolved = mount.host_root;
+VfsResolveStatus Vfs::ResolveHost(const std::filesystem::path& host_root, const std::vector<std::string>& parts,
+                                  bool for_write, std::filesystem::path* out_host_path)
+{
+    std::filesystem::path resolved = host_root;
     std::error_code ec;
     for (size_t i = 0; i < parts.size(); ++i)
     {
@@ -204,6 +225,68 @@ VfsResolveStatus Vfs::Resolve(const std::string& guest_path, bool for_write, std
     if (out_host_path != nullptr)
     {
         *out_host_path = resolved;
+    }
+    return VfsResolveStatus::kOk;
+}
+
+VfsResolveStatus Vfs::Resolve(const std::string& guest_path, bool for_write, std::filesystem::path* out_host_path, std::string* out_normalized_guest_path) const
+{
+    MountEntry mount;
+    std::vector<std::string> parts;
+    const VfsResolveStatus st = Split(guest_path, for_write, &mount, &parts, out_normalized_guest_path);
+    if (st != VfsResolveStatus::kOk)
+    {
+        return st;
+    }
+    if (mount.image != nullptr)
+    {
+        return VfsResolveStatus::kNotHostPath;
+    }
+    return ResolveHost(mount.host_root, parts, for_write, out_host_path);
+}
+
+VfsResolveStatus Vfs::ResolveNode(const std::string& guest_path, bool for_write, VfsNode* out_node, std::string* out_normalized_guest_path) const
+{
+    MountEntry mount;
+    std::vector<std::string> parts;
+    const VfsResolveStatus st = Split(guest_path, for_write, &mount, &parts, out_normalized_guest_path);
+    if (st != VfsResolveStatus::kOk)
+    {
+        return st;
+    }
+
+    VfsNode node;
+    if (mount.image != nullptr)
+    {
+        std::string joined;
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            if (i > 0)
+            {
+                joined.push_back('/');
+            }
+            joined += parts[i];
+        }
+        const auto entry = mount.image->Find(joined);
+        if (!entry)
+        {
+            return VfsResolveStatus::kNotFound;
+        }
+        node.image = mount.image;
+        node.entry = *entry;
+    }
+    else
+    {
+        const VfsResolveStatus host_st = ResolveHost(mount.host_root, parts, for_write, &node.host_path);
+        if (host_st != VfsResolveStatus::kOk)
+        {
+            return host_st;
+        }
+    }
+
+    if (out_node != nullptr)
+    {
+        *out_node = std::move(node);
     }
     return VfsResolveStatus::kOk;
 }

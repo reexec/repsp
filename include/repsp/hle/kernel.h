@@ -12,6 +12,7 @@ namespace repsp::hle::kernel
 struct KernelMount
 {
     std::string device;
+    // A host folder, or an ISO9660 image file (mounted read-only).
     std::filesystem::path host_path;
     bool read_only = false;
 };
