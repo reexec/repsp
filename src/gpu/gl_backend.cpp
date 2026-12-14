@@ -3,6 +3,7 @@
 #include "repsp/runtime/guest_memory.h"
 #include "repsp/runtime/log.h"
 #include "repsp/runtime/scheduler.h"
+#include "repsp/runtime/stop_recoverable_mutex.h"
 #include "gl_functions.h"
 #include "texture_decode.h"
 
@@ -361,7 +362,9 @@ uint32_t FbSizeBytes(uint32_t stride, int fmt)
 
 struct GlContextState
 {
-    std::mutex mutex;
+    // Recoverable: a stop or fault on a guest thread inside a GL section unwinds without running
+    // the lock guard's destructor; the scheduler then releases it (see StopRecoverableMutex).
+    runtime::StopRecoverableMutex mutex{"gl"};
     bool initialized = false;
     int internal_scale = 1;
     int msaa_samples = 0;
@@ -438,14 +441,14 @@ GlContextState g_gl;
 // so the guest CPU goes to other guest threads meanwhile (a higher-priority
 // sound thread woken by its timer, for example). On other threads the host
 // wait is a no-op and this is a plain lock.
-std::unique_lock<std::mutex> LockGl()
+std::unique_lock<runtime::StopRecoverableMutex> LockGl()
 {
-    std::unique_lock<std::mutex> lock(g_gl.mutex, std::try_to_lock);
+    std::unique_lock<runtime::StopRecoverableMutex> lock(g_gl.mutex, std::try_to_lock);
     while (!lock.owns_lock())
     {
         {
             runtime::Scheduler::ScopedHostWait host_wait(runtime::GetScheduler());
-            std::lock_guard<std::mutex> wait(g_gl.mutex);
+            std::lock_guard<runtime::StopRecoverableMutex> wait(g_gl.mutex);
         }
         (void)lock.try_lock();
     }

@@ -7,7 +7,9 @@
 #include "repsp/runtime/nid_registry.h"
 #include "repsp/runtime/scheduler.h"
 #include "repsp/runtime/sha1.h"
+#include "repsp/runtime/stop_recoverable_mutex.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -106,6 +108,9 @@ constexpr uint32_t kAddrVplWaiter = 0x0880E070u;
 constexpr uint32_t kAddrMutexMain = 0x0880E0A0u;
 constexpr uint32_t kAddrMutexWaiter = 0x0880E0B0u;
 constexpr uint32_t kAddrExitDelete = 0x0880E0C0u;
+constexpr uint32_t kAddrStopHoldingLock = 0x0880E0D0u;
+
+repsp::runtime::StopRecoverableMutex g_probe_recoverable{"probe"};
 constexpr uint32_t kAddrPollTimeoutLow = 0x0880E080u;
 constexpr uint32_t kAddrPollTimeoutHigh = 0x0880E090u;
 
@@ -266,6 +271,12 @@ void FakeCallGuest(uint32_t addr)
         ++g_cb_calls;
         g_cpu.gpr[2] = 1; // non-zero deletes callback
         break;
+    }
+    case kAddrStopHoldingLock:
+    {
+        // A stop unwinds without running the guard's destructor, leaving the mutex locked.
+        std::unique_lock<repsp::runtime::StopRecoverableMutex> held(g_probe_recoverable);
+        repsp::platform::RaiseStop("probe stop while holding a recoverable lock");
     }
     case kAddrDeadlock:
     {
@@ -840,6 +851,31 @@ int main()
     TEST_ASSERT(guard.stopped);
     TEST_ASSERT(guard.stop_reason.find("Deadlock") != std::string::npos);
     TEST_ASSERT(guard.stop_reason.find("deadlock_t") != std::string::npos);
+
+    // 6b. A stop on a guest thread that holds a StopRecoverableMutex: the scheduler releases it,
+    //     and the stop is still reported.
+    kernel::Register(kernel::KernelConfig{});
+    {
+        int32_t t_stop = GetScheduler().CreateThread("stop_with_lock", kAddrStopHoldingLock, 0x20, 0x4000, 0, 0);
+        auto stop_guard = repsp::platform::GuardedRun([&]()
+        {
+            GetScheduler().Run(t_stop);
+        });
+        TEST_ASSERT(!stop_guard.succeeded);
+        TEST_ASSERT(stop_guard.stopped);
+        TEST_ASSERT(stop_guard.stop_reason.find("probe stop while holding a recoverable lock") != std::string::npos);
+        std::atomic<bool> other_got{false};
+        std::thread other([&]()
+        {
+            if (g_probe_recoverable.try_lock())
+            {
+                other_got = true;
+                g_probe_recoverable.unlock();
+            }
+        });
+        other.join();
+        TEST_ASSERT(other_got.load());
+    }
 
     // 7. Sema signal-time handoff (higher-priority thread cannot steal after SignalSema)
     kernel::Register(kernel::KernelConfig{});
