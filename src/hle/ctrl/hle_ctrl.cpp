@@ -302,6 +302,40 @@ void HleReadBufferPositive()
     recomp::SetGpr(2, static_cast<uint32_t>(actual));
 }
 
+// sceHprm (PSPSDK psphprm.h): repsp has no headphone remote, microphone or headphones, so
+// every key and latch word reads 0 and the presence queries report 0 ("not plugged in").
+// PSPSDK documents only "< 0 on error" for the latch and key reads; 0 is returned on success.
+constexpr uint32_t kHprmLatchWords = 4u; // "a 4 dword array"
+
+void HleHprmZeroWords(uint32_t words)
+{
+    const uint32_t out_addr = recomp::Arg<uint32_t>(0);
+    if (out_addr != 0)
+    {
+        auto& mem = runtime::GetGuestMemory();
+        for (uint32_t i = 0; i < words; ++i)
+        {
+            mem.WriteU32(out_addr + i * 4u, 0u);
+        }
+    }
+    recomp::SetGpr(2, 0u);
+}
+
+void HleHprmPeekCurrentKey()
+{
+    HleHprmZeroWords(1u);
+}
+
+void HleHprmLatch()
+{
+    HleHprmZeroWords(kHprmLatchWords);
+}
+
+void HleHprmNotPresent()
+{
+    recomp::SetGpr(2, 0u);
+}
+
 } // namespace
 
 void Register()
@@ -348,6 +382,12 @@ void Register()
     reg.Register("sceCtrl", 0x6A2774F3u, "sceCtrlSetSamplingCycle", HleSetSamplingCycle);
     reg.Register("sceCtrl", 0x1F4011E6u, "sceCtrlSetSamplingMode", HleSetSamplingMode);
     reg.Register("sceCtrl", 0x1F803938u, "sceCtrlReadBufferPositive", HleReadBufferPositive);
+    reg.RegisterByName("sceHprm", "sceHprmPeekCurrentKey", HleHprmPeekCurrentKey);
+    reg.RegisterByName("sceHprm", "sceHprmPeekLatch", HleHprmLatch);
+    reg.RegisterByName("sceHprm", "sceHprmReadLatch", HleHprmLatch);
+    reg.RegisterByName("sceHprm", "sceHprmIsHeadphoneExist", HleHprmNotPresent);
+    reg.RegisterByName("sceHprm", "sceHprmIsRemoteExist", HleHprmNotPresent);
+    reg.RegisterByName("sceHprm", "sceHprmIsMicrophoneExist", HleHprmNotPresent);
 }
 
 void Shutdown()

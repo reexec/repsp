@@ -43,6 +43,15 @@ constexpr int32_t kSceKernelErrorWaitCancel = static_cast<int32_t>(0x800201A9u);
 constexpr int32_t kSceKernelErrorReleaseWait = static_cast<int32_t>(0x800201AAu);      // SCE_KERNEL_ERROR_RELEASE_WAIT
 constexpr int32_t kSceKernelErrorWaitDelete = static_cast<int32_t>(0x800201B5u);       // SCE_KERNEL_ERROR_WAIT_DELETE
 constexpr int32_t kSceKernelErrorSemaOvf = static_cast<int32_t>(0x800201B8u);          // SCE_KERNEL_ERROR_SEMA_OVF
+constexpr int32_t kSceKernelErrorIllegalCount = static_cast<int32_t>(0x800201BDu);     // SCE_KERNEL_ERROR_ILLEGAL_COUNT
+
+// Mutex errors (uOFW include/common/errors.h, MIT).
+constexpr int32_t kSceKernelErrorMutexNotFound = static_cast<int32_t>(0x800201C3u);          // SCE_ERROR_KERNEL_MUTEX_NOT_FOUND
+constexpr int32_t kSceKernelErrorMutexLocked = static_cast<int32_t>(0x800201C4u);            // SCE_ERROR_KERNEL_MUTEX_LOCKED
+constexpr int32_t kSceKernelErrorMutexUnlocked = static_cast<int32_t>(0x800201C5u);          // SCE_ERROR_KERNEL_MUTEX_UNLOCKED
+constexpr int32_t kSceKernelErrorMutexLockOverflow = static_cast<int32_t>(0x800201C6u);      // SCE_ERROR_KERNEL_MUTEX_LOCK_OVERFLOW
+constexpr int32_t kSceKernelErrorMutexUnlockUnderflow = static_cast<int32_t>(0x800201C7u);   // SCE_ERROR_KERNEL_MUTEX_UNLOCK_UNDERFLOW
+constexpr int32_t kSceKernelErrorMutexRecursiveNotAllowed = static_cast<int32_t>(0x800201C8u); // SCE_ERROR_KERNEL_MUTEX_RECURSIVE_NOT_ALLOWED
 
 // IoFileMgr / POSIX Errno (PSPSDK pspiofilemgr_kernel.h, uOFW)
 constexpr int32_t kSceKernelErrorBadf = static_cast<int32_t>(0x80020323u);             // SCE_KERNEL_ERROR_BADF

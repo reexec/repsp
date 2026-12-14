@@ -4,6 +4,7 @@ target_sources(repsp_hle_kernel PRIVATE
     kernel/threadman_thread.cpp
     kernel/threadman_sync.cpp
     kernel/threadman_vpl.cpp
+    kernel/threadman_mutex.cpp
     kernel/iofilemgr.cpp
     kernel/modulemgr.cpp
     kernel/loadexec.cpp

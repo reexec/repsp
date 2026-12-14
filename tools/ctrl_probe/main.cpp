@@ -6,6 +6,7 @@
 #include "repsp/runtime/guest_memory.h"
 #include "repsp/runtime/nid_registry.h"
 #include "repsp/runtime/scheduler.h"
+#include "repsp/runtime/sha1.h"
 #include "repsp/runtime/vblank_clock.h"
 
 #include <cstdint>
@@ -448,8 +449,35 @@ int main()
         TEST_ASSERT(content.find("UP") == std::string::npos);
     }
 
+    // 10. sceHprm: no remote; latch words and keys read 0, presence queries return 0.
+    {
+        repsp::hle::ctrl::Register();
+        clock.Stop();
+        constexpr uint32_t kLatch = 0x09002000u;
+        for (uint32_t i = 0; i < 5; ++i)
+        {
+            mem.WriteU32(kLatch + i * 4u, 0xFFFFFFFFu);
+        }
+        MockSetGpr(4, kLatch);
+        repsp_recomp_hle_call(repsp::runtime::ComputeNid("sceHprmReadLatch"));
+        TEST_ASSERT(MockGetGpr(2) == 0u);
+        for (uint32_t i = 0; i < 4; ++i)
+        {
+            TEST_ASSERT(mem.ReadU32(kLatch + i * 4u) == 0u);
+        }
+        TEST_ASSERT(mem.ReadU32(kLatch + 16u) == 0xFFFFFFFFu);
+        MockSetGpr(4, 0u);
+        repsp_recomp_hle_call(repsp::runtime::ComputeNid("sceHprmPeekLatch"));
+        TEST_ASSERT(MockGetGpr(2) == 0u);
+        repsp_recomp_hle_call(repsp::runtime::ComputeNid("sceHprmIsRemoteExist"));
+        TEST_ASSERT(MockGetGpr(2) == 0u);
+        clock.Start();
+        repsp::hle::ctrl::Shutdown();
+        clock.ResetForTest();
+    }
+
     mem.Shutdown();
 
-    std::printf("[PASS] ctrl_probe: 9/9 checks passed\n");
+    std::printf("[PASS] ctrl_probe: 10/10 checks passed\n");
     return 0;
 }

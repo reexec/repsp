@@ -35,6 +35,7 @@ using InputSourceFn = std::function<platform::ControllerState(uint32_t vcount)>;
 using ButtonFilterFn = std::function<uint32_t(uint32_t buttons)>;
 using SampleFilterFn = std::function<void(SceCtrlData& sample)>;
 
+// Registers the sceCtrl NIDs and the sceHprm NIDs (no headphone remote: all zero).
 void Register();
 void Shutdown();
 

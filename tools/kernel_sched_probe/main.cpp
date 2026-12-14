@@ -103,9 +103,12 @@ constexpr uint32_t kAddrDelayMinWaiter = 0x0880E040u;
 constexpr uint32_t kAddrDelayMinInspector = 0x0880E050u;
 constexpr uint32_t kAddrVplMain = 0x0880E060u;
 constexpr uint32_t kAddrVplWaiter = 0x0880E070u;
+constexpr uint32_t kAddrMutexMain = 0x0880E0A0u;
+constexpr uint32_t kAddrMutexWaiter = 0x0880E0B0u;
 constexpr uint32_t kAddrPollTimeoutLow = 0x0880E080u;
 constexpr uint32_t kAddrPollTimeoutHigh = 0x0880E090u;
 
+int32_t g_mutex = 0;
 int32_t g_vpl = 0;
 uint32_t g_vpl_waiter_addr = 0;
 int32_t g_poll_sema = 0;
@@ -529,6 +532,64 @@ void FakeCallGuest(uint32_t addr)
         g_cpu.gpr[2] = 0;
         break;
     }
+    case kAddrMutexMain:
+    {
+        WriteStr(0x09000D00u, "test_mutex");
+        WriteStr(0x09000D20u, "mutex_waiter");
+        constexpr uint32_t kRecursive = 0x0200u;
+
+        // Count rules: negative or (>1 without the recursive attribute) initial counts fail.
+        TEST_ASSERT(static_cast<int32_t>(HleCall("sceKernelCreateMutex", 0x09000D00u, 0u, static_cast<uint32_t>(-1), 0u))
+                    == kSceKernelErrorIllegalCount);
+        TEST_ASSERT(static_cast<int32_t>(HleCall("sceKernelCreateMutex", 0x09000D00u, 0u, 2u, 0u))
+                    == kSceKernelErrorIllegalCount);
+
+        // Non-recursive: relocking by the owner is refused; unlocking when not owned fails.
+        const int32_t plain = static_cast<int32_t>(HleCall("sceKernelCreateMutex", 0x09000D00u, 0u, 0u, 0u));
+        TEST_ASSERT(plain > 0);
+        TEST_ASSERT(static_cast<int32_t>(HleCall("sceKernelUnlockMutex", static_cast<uint32_t>(plain), 1u))
+                    == kSceKernelErrorMutexUnlocked);
+        TEST_ASSERT(HleCall("sceKernelLockMutex", static_cast<uint32_t>(plain), 1u, 0u) == 0);
+        TEST_ASSERT(static_cast<int32_t>(HleCall("sceKernelLockMutex", static_cast<uint32_t>(plain), 1u, 0u))
+                    == kSceKernelErrorMutexRecursiveNotAllowed);
+        TEST_ASSERT(static_cast<int32_t>(HleCall("sceKernelLockMutex", static_cast<uint32_t>(plain), 0u, 0u))
+                    == kSceKernelErrorIllegalCount);
+        TEST_ASSERT(HleCall("sceKernelUnlockMutex", static_cast<uint32_t>(plain), 1u) == 0);
+        TEST_ASSERT(HleCall("sceKernelDeleteMutex", static_cast<uint32_t>(plain)) == 0);
+        TEST_ASSERT(static_cast<int32_t>(HleCall("sceKernelDeleteMutex", static_cast<uint32_t>(plain)))
+                    == kSceKernelErrorMutexNotFound);
+
+        // Recursive: counts accumulate; unlocking more than held underflows.
+        g_mutex = static_cast<int32_t>(HleCall("sceKernelCreateMutex", 0x09000D00u, kRecursive, 2u, 0u));
+        TEST_ASSERT(g_mutex > 0);
+        TEST_ASSERT(HleCall("sceKernelLockMutex", static_cast<uint32_t>(g_mutex), 1u, 0u) == 0); // 3
+        TEST_ASSERT(static_cast<int32_t>(HleCall("sceKernelUnlockMutex", static_cast<uint32_t>(g_mutex), 4u))
+                    == kSceKernelErrorMutexUnlockUnderflow);
+
+        // A higher-priority waiter blocks until the count reaches 0, then owns the mutex.
+        int32_t tw = static_cast<int32_t>(HleCall("sceKernelCreateThread", 0x09000D20u, kAddrMutexWaiter, 0x18u, 0x4000u, 0u));
+        TEST_ASSERT(tw > 0);
+        TEST_ASSERT(HleCall("sceKernelStartThread", static_cast<uint32_t>(tw), 0u, 0u) == 0);
+        TEST_ASSERT(g_log.empty());
+        TEST_ASSERT(static_cast<int32_t>(HleCall("sceKernelTryLockMutex", static_cast<uint32_t>(g_mutex), 1u)) == 0); // 4
+        TEST_ASSERT(HleCall("sceKernelUnlockMutex", static_cast<uint32_t>(g_mutex), 3u) == 0);                       // 1
+        TEST_ASSERT(g_log.empty());
+        TEST_ASSERT(HleCall("sceKernelUnlockMutex", static_cast<uint32_t>(g_mutex), 1u) == 0);                       // hand-off
+        TEST_ASSERT(HleCall("sceKernelWaitThreadEnd", static_cast<uint32_t>(tw), 0u) == 0);
+        TEST_ASSERT(HleCall("sceKernelDeleteMutex", static_cast<uint32_t>(g_mutex)) == 0);
+        g_log.push_back("mutex:done");
+        g_cpu.gpr[2] = 0;
+        break;
+    }
+    case kAddrMutexWaiter:
+    {
+        TEST_ASSERT(HleCall("sceKernelLockMutex", static_cast<uint32_t>(g_mutex), 1u, 0u) == 0);
+        // Owned by this thread now: another thread's TryLock would fail, and unlocking works.
+        TEST_ASSERT(HleCall("sceKernelUnlockMutex", static_cast<uint32_t>(g_mutex), 1u) == 0);
+        g_log.push_back("mutex_waiter:got");
+        g_cpu.gpr[2] = 0;
+        break;
+    }
     case kAddrPollTimeoutLow:
     {
         WriteStr(0x09000C00u, "poll_high");
@@ -891,6 +952,14 @@ int main()
     TEST_ASSERT(t_vpl > 0);
     GetScheduler().Run(t_vpl);
     TEST_ASSERT((g_log == std::vector<std::string>{ "vpl_waiter:got", "vpl:done" }));
+
+    // 17b. Kernel mutex: count rules, recursion, hand-off to a waiting thread.
+    kernel::Register(kernel::KernelConfig{});
+    g_log.clear();
+    int32_t t_mutex = GetScheduler().CreateThread("mutex_main", kAddrMutexMain, 0x20, 0x4000, 0, 0);
+    TEST_ASSERT(t_mutex > 0);
+    GetScheduler().Run(t_mutex);
+    TEST_ASSERT((g_log == std::vector<std::string>{ "mutex_waiter:got", "mutex:done" }));
 
     // 18. Scheduler::Poll() expires timed waits (DelayThread & WaitSema timeout) during busy loop
     //     and respects CpuSuspendIntr until resumed.
