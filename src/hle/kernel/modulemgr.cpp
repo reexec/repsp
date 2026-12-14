@@ -23,16 +23,25 @@ struct HleModuleEntry
 {
     const char* filename_lower;
     const char* hle_library;
+    // false: the module's exports are not implemented by HLE. Loading it succeeds because the
+    // HLE libraries that depend on it do not need it; a title importing its library directly
+    // still stops on those NIDs as unimplemented, so nothing is hidden.
+    bool exports_backed;
 };
 
-// Known firmware/disc PRX modules whose exports are backed by HLE libraries.
-constexpr std::array<HleModuleEntry, 6> kHleModuleTable = {{
-    {"sc_sascore.prx", "sceSasCore"},
-    {"audiocodec.prx", "sceAudiocodec"},
-    {"libatrac3plus.prx", "sceAtrac3plus"},
-    {"videocodec.prx", "sceVideocodec"},
-    {"mpegbase.prx", "sceMpegbase"},
-    {"mpeg.prx", "sceMpeg"},
+// Known firmware/disc PRX modules that load as HLE modules.
+constexpr std::array<HleModuleEntry, 9> kHleModuleTable = {{
+    {"sc_sascore.prx", "sceSasCore", true},
+    {"audiocodec.prx", "sceAudiocodec", true},
+    {"libatrac3plus.prx", "sceAtrac3plus", true},
+    {"videocodec.prx", "sceVideocodec", true},
+    {"mpegbase.prx", "sceMpegbase", true},
+    {"mpeg.prx", "sceMpeg", true},
+    {"libpsmfplayer.prx", "scePsmfPlayer", true},
+    // Lower library of libpsmfplayer.prx; the HLE player does not use it.
+    {"psmf.prx", "scePsmf", false},
+    // Font library shipped on discs; loaded by titles that may never import it.
+    {"libfont.prx", "sceLibFont", false},
 }};
 
 std::string ToLowerAscii(std::string s)
@@ -122,7 +131,9 @@ void HleLoadModule()
     mod->uid = runtime::GetKernelObjects().Create(runtime::KernelObjectType::kModule, mod);
     runtime::Log(
         runtime::LogLevel::kInfo,
-        "[ModuleMgr] HLE module loaded: %s -> %s (uid=0x%X)",
+        hle_entry->exports_backed
+            ? "[ModuleMgr] HLE module loaded: %s -> %s (uid=0x%X)"
+            : "[ModuleMgr] Module loaded without HLE exports: %s (%s imports would be unimplemented, uid=0x%X)",
         mod->name.c_str(),
         hle_entry->hle_library,
         mod->uid);
