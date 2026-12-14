@@ -3,6 +3,7 @@
 #include "repsp/hle/umd.h"
 #include "repsp/recomp/guest_cpu.h"
 #include "repsp/runtime/guest_memory.h"
+#include "repsp/runtime/kernel_objects.h"
 #include "repsp/runtime/nid_registry.h"
 #include "repsp/runtime/scheduler.h"
 #include "repsp/runtime/sha1.h"
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -204,6 +206,34 @@ int main()
     TEST_ASSERT(CallHle("sceUmdReplaceProhibit") == 0);
     TEST_ASSERT(!umd::IsReplacePermitted());
     TEST_ASSERT(!umd::InsertDisc(disc_a).ok);
+
+    // 8. A registered UMD callback is notified with the drive state on each change.
+    {
+        TEST_ASSERT(CallHle("sceUmdReplacePermit") == 0);
+        umd::SetReadyDelayMs(0);
+        const int32_t cbid = GetScheduler().CreateCallback("umd_cb", 0x08900000u, 0);
+        TEST_ASSERT(cbid > 0);
+        std::shared_ptr<GuestCallback> cb;
+        TEST_ASSERT(GetKernelObjects().LookupAs(static_cast<KernelUid>(cbid), KernelObjectType::kCallback, &cb) ==
+                    LookupStatus::kOk);
+        TEST_ASSERT(CallHle("sceUmdRegisterUMDCallBack", static_cast<uint32_t>(cbid)) == 0);
+
+        TEST_ASSERT(umd::InsertDisc(disc_a).ok);
+        TEST_ASSERT(cb->notify_count == 1);
+        TEST_ASSERT(cb->last_arg == static_cast<int32_t>(umd::kUmdDefaultReadyStat));
+        TEST_ASSERT(umd::EjectDisc().ok);
+        TEST_ASSERT(cb->notify_count == 2);
+        TEST_ASSERT(cb->last_arg == static_cast<int32_t>(umd::kUmdNotPresent));
+
+        TEST_ASSERT(CallHle("sceUmdUnRegisterUMDCallBack", static_cast<uint32_t>(cbid)) == 0);
+        TEST_ASSERT(umd::InsertDisc(disc_a).ok);
+        TEST_ASSERT(cb->notify_count == 2);
+        TEST_ASSERT(CallHle("sceUmdUnRegisterUMDCallBack", static_cast<uint32_t>(cbid)) == 0);
+
+        // The disc is ready, so the callback-enabled wait returns at once.
+        TEST_ASSERT(CallHle("sceUmdWaitDriveStatCB", umd::kUmdReady, 1000) == 0);
+        umd::SetReadyDelayMs(umd::kDefaultReadyDelayMs);
+    }
 
     std::filesystem::remove_all(tmp_root, ec);
     GetGuestMemory().Shutdown();

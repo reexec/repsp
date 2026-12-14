@@ -178,14 +178,35 @@ int main()
     repsp_recomp_hle_call(ComputeNid("sceKernelGetModuleIdByAddress"));
     TEST_ASSERT(static_cast<int32_t>(g_cpu.gpr[2]) == kSceKernelErrorUnknownModule);
 
-    g_cpu.gpr[4] = 1u;
-    g_cpu.gpr[5] = 0u;
+    const uint32_t impose_lang = 9u;   // PSP_SYSTEMPARAM_LANGUAGE_KOREAN
+    const uint32_t impose_button = 1u; // cross confirms
+    g_cpu.gpr[4] = impose_lang;
+    g_cpu.gpr[5] = impose_button;
     repsp_recomp_hle_call(ComputeNid("sceImposeSetLanguageMode"));
     TEST_ASSERT(static_cast<int32_t>(g_cpu.gpr[2]) == kSceKernelErrorOk);
 
     g_cpu.gpr[4] = 1u;
     repsp_recomp_hle_call(ComputeNid("sceImposeSetUMDPopup"));
     TEST_ASSERT(static_cast<int32_t>(g_cpu.gpr[2]) == kSceKernelErrorOk);
+
+    {
+        // sceImposeGetLanguageMode reports the values set above; null pointers are skipped.
+        const uint32_t lang_addr = 0x09001100u;
+        const uint32_t button_addr = 0x09001104u;
+        GetGuestMemory().WriteU32(lang_addr, 0xFFFFFFFFu);
+        GetGuestMemory().WriteU32(button_addr, 0xFFFFFFFFu);
+        g_cpu.gpr[4] = lang_addr;
+        g_cpu.gpr[5] = button_addr;
+        repsp_recomp_hle_call(ComputeNid("sceImposeGetLanguageMode"));
+        TEST_ASSERT(static_cast<int32_t>(g_cpu.gpr[2]) == kSceKernelErrorOk);
+        TEST_ASSERT(GetGuestMemory().ReadU32(lang_addr) == impose_lang);
+        TEST_ASSERT(GetGuestMemory().ReadU32(button_addr) == impose_button);
+
+        g_cpu.gpr[4] = 0u;
+        g_cpu.gpr[5] = 0u;
+        repsp_recomp_hle_call(ComputeNid("sceImposeGetLanguageMode"));
+        TEST_ASSERT(static_cast<int32_t>(g_cpu.gpr[2]) == kSceKernelErrorOk);
+    }
 
     // 8. sceRtcGetCurrentClockLocalTime
     g_cpu.gpr[4] = 0u;
