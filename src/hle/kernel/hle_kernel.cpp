@@ -72,6 +72,7 @@ void Register(const KernelConfig& config)
     detail::RegisterThreadManThread();
     detail::RegisterThreadManSync();
     detail::RegisterThreadManVpl();
+    detail::RegisterThreadManMutex();
     detail::RegisterIoFileMgr();
     detail::RegisterModuleMgr(config.module_image_base, config.module_image_size);
     detail::RegisterLoadExec();

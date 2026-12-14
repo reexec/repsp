@@ -79,6 +79,8 @@ constexpr RawNidDef kKnownNames[] = {
     { "ThreadManForUser", "sceKernelDeleteMutex" },
     { "ThreadManForUser", "sceKernelLockMutex" },
     { "ThreadManForUser", "sceKernelUnlockMutex" },
+    { "ThreadManForUser", "sceKernelLockMutexCB" },
+    { "ThreadManForUser", "sceKernelTryLockMutex" },
     { "ThreadManForUser", "sceKernelCreateMbx" },
     { "ThreadManForUser", "sceKernelDeleteMbx" },
     { "ThreadManForUser", "sceKernelSendMbx" },
@@ -315,6 +317,10 @@ constexpr RawNidDef kKnownNames[] = {
     // sceHprm
     { "sceHprm", "sceHprmPeekLatch" },
     { "sceHprm", "sceHprmReadLatch" },
+    { "sceHprm", "sceHprmPeekCurrentKey" },
+    { "sceHprm", "sceHprmIsHeadphoneExist" },
+    { "sceHprm", "sceHprmIsRemoteExist" },
+    { "sceHprm", "sceHprmIsMicrophoneExist" },
 
     // sceNet
     { "sceNet", "sceNetInit" },

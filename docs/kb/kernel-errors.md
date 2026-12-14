@@ -33,6 +33,13 @@
 | `SCE_KERNEL_ERROR_RELEASE_WAIT` | `0x800201AA` | uOFW | **추정** |
 | `SCE_KERNEL_ERROR_WAIT_DELETE` | `0x800201B5` | uOFW | **추정** |
 | `SCE_KERNEL_ERROR_SEMA_OVF` | `0x800201B8` | uOFW | **추정** |
+| `SCE_KERNEL_ERROR_ILLEGAL_COUNT` | `0x800201BD` | uOFW, PSPSDK | **추정** |
+| `SCE_ERROR_KERNEL_MUTEX_NOT_FOUND` | `0x800201C3` | uOFW `errors.h` | **추정** |
+| `SCE_ERROR_KERNEL_MUTEX_LOCKED` | `0x800201C4` | uOFW `errors.h` | **추정** |
+| `SCE_ERROR_KERNEL_MUTEX_UNLOCKED` | `0x800201C5` | uOFW `errors.h` | **추정** |
+| `SCE_ERROR_KERNEL_MUTEX_LOCK_OVERFLOW` | `0x800201C6` | uOFW `errors.h` | **추정** |
+| `SCE_ERROR_KERNEL_MUTEX_UNLOCK_UNDERFLOW` | `0x800201C7` | uOFW `errors.h` | **추정** |
+| `SCE_ERROR_KERNEL_MUTEX_RECURSIVE_NOT_ALLOWED` | `0x800201C8` | uOFW `errors.h` | **추정** |
 | `SCE_KERNEL_ERROR_PRX_TYPE_UNSUPPORTED` (`kSceKernelErrorPrxTypeUnsupported`) | `0x80020148` | uOFW `modulemgr` | **추정** |
 | `SCE_KERNEL_ERROR_BADF` | `0x80020323` | PSPSDK `pspiofilemgr_kernel.h` / uOFW | **추정** |
 | `SCE_KERNEL_ERROR_ASYNC_BUSY` | `0x80020329` | uOFW | **추정** |

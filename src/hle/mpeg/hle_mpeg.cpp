@@ -1,4 +1,5 @@
 #include "repsp/hle/mpeg.h"
+#include "mpeg_internal.h"
 
 #include "repsp/hle/kernel_errors.h"
 #include "repsp/recomp/recomp_helpers.h"
@@ -1856,8 +1857,20 @@ bool ParsePsmfHeader(std::span<const uint8_t> data, PsmfHeaderInfo& out)
     return true;
 }
 
+namespace detail
+{
+
+repsp::codec::AvcDecoder* CurrentAvcDecoder()
+{
+    std::lock_guard<std::mutex> lock(g_mpeg.mutex);
+    return g_mpeg.avc_decoder != nullptr ? g_mpeg.avc_decoder : &g_mpeg.default_avc_decoder;
+}
+
+} // namespace detail
+
 void Register()
 {
+    detail::RegisterPsmfPlayer();
     std::lock_guard<std::mutex> lock(g_mpeg.mutex);
     g_mpeg.instances.clear();
     g_mpeg.ringbuffers.clear();
@@ -1909,6 +1922,7 @@ void Register()
 
 void Shutdown()
 {
+    detail::ShutdownPsmfPlayer();
     std::lock_guard<std::mutex> lock(g_mpeg.mutex);
     g_mpeg.instances.clear();
     g_mpeg.ringbuffers.clear();
@@ -1920,6 +1934,9 @@ void Shutdown()
 
 void SetAvcDecoder(repsp::codec::AvcDecoder* decoder)
 {
+    // Lock order: player mutex, then the module mutex (see mpeg_internal.h).
+    std::lock_guard<std::mutex> player_lock(detail::PsmfPlayerMutex());
+    detail::ReleasePsmfPlayerDecoderContextsLocked();
     std::lock_guard<std::mutex> lock(g_mpeg.mutex);
     for (auto& inst : g_mpeg.instances)
     {

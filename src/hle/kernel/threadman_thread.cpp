@@ -1,11 +1,14 @@
 #include "kernel_internal.h"
 #include "repsp/hle/kernel_errors.h"
 #include "repsp/recomp/recomp_helpers.h"
+#include "repsp/runtime/guest_memory.h"
 #include "repsp/runtime/clock.h"
 #include "repsp/runtime/nid_registry.h"
 #include "repsp/runtime/scheduler.h"
 
 #include <string>
+
+#include <algorithm>
 
 namespace repsp::hle::kernel::detail
 {
@@ -97,6 +100,83 @@ void HleWaitThreadEnd()
 void HleGetThreadId()
 {
     recomp::Return(runtime::GetScheduler().GetCurrentThreadId());
+}
+
+// PSPSDK pspthreadman.h: int sceKernelGetThreadCurrentPriority(void).
+void HleGetThreadCurrentPriority()
+{
+    auto& sched = runtime::GetScheduler();
+    recomp::Return(sched.GetThreadPriority(sched.GetCurrentThreadId()));
+}
+
+// PSPSDK pspthreadman.h: int sceKernelExitDeleteThread(int status). Exits and deletes the
+// calling thread.
+void HleExitDeleteThread()
+{
+    const int32_t status = recomp::Arg<int32_t>(0);
+    runtime::GetScheduler().ExitThread(status, true);
+}
+
+// PSPSDK pspthreadman.h: int sceKernelReferThreadRunStatus(SceUID thid, SceKernelThreadRunStatus *status).
+// SceKernelThreadRunStatus is 48 bytes with 8-byte alignment: size, status, currentPriority,
+// waitType, waitId, wakeupCount, runClocks (64-bit), three counters. Status uses
+// PspThreadStatus (1 running, 2 ready, 4 waiting, 8 suspended, 16 stopped); an exited thread
+// is reported stopped. repsp does not track wait-type codes, clocks or counters: they read 0.
+// thid 0 selects the calling thread (inferred).
+void HleReferThreadRunStatus()
+{
+    auto thid = recomp::Arg<runtime::KernelUid>(0);
+    const uint32_t out_addr = recomp::Arg<uint32_t>(1);
+    auto& sched = runtime::GetScheduler();
+    if (thid == 0)
+    {
+        thid = sched.GetCurrentThreadId();
+    }
+    auto& mem = runtime::GetGuestMemory();
+    if (out_addr == 0 || !mem.IsValidAddress(out_addr, 4u))
+    {
+        recomp::Return(kSceKernelErrorIllegalAddr);
+        return;
+    }
+    for (const auto& t : sched.GetThreadsSnapshot())
+    {
+        if (t.uid != thid)
+        {
+            continue;
+        }
+        constexpr uint32_t kStructSize = 48u;
+        const uint32_t size = std::min(mem.ReadU32(out_addr), kStructSize);
+        if (!mem.IsValidAddress(out_addr, size))
+        {
+            recomp::Return(kSceKernelErrorIllegalAddr);
+            return;
+        }
+        uint32_t status = 16u;
+        switch (t.state)
+        {
+        case runtime::ThreadState::kRunning: status = 1u; break;
+        case runtime::ThreadState::kReady: status = 2u; break;
+        case runtime::ThreadState::kWaiting: status = 4u; break;
+        case runtime::ThreadState::kSuspended: status = 8u; break;
+        case runtime::ThreadState::kDormant:
+        case runtime::ThreadState::kDead: status = 16u; break;
+        }
+        for (uint32_t off = 4u; off + 4u <= size; off += 4u)
+        {
+            mem.WriteU32(out_addr + off, 0u);
+        }
+        if (size >= 8u)
+        {
+            mem.WriteU32(out_addr + 4u, status);
+        }
+        if (size >= 12u)
+        {
+            mem.WriteU32(out_addr + 8u, static_cast<uint32_t>(t.current_priority));
+        }
+        recomp::Return(kSceKernelErrorOk);
+        return;
+    }
+    recomp::Return(kSceKernelErrorUnknownThid);
 }
 
 void HleChangeThreadPriority()
@@ -220,6 +300,9 @@ void RegisterThreadManThread()
     reg.RegisterByName("ThreadManForUser", "sceKernelWaitThreadEnd", HleWaitThreadEnd);
     reg.RegisterByName("ThreadManForUser", "sceKernelGetThreadId", HleGetThreadId);
     reg.RegisterByName("ThreadManForUser", "sceKernelChangeThreadPriority", HleChangeThreadPriority);
+    reg.RegisterByName("ThreadManForUser", "sceKernelGetThreadCurrentPriority", HleGetThreadCurrentPriority);
+    reg.RegisterByName("ThreadManForUser", "sceKernelExitDeleteThread", HleExitDeleteThread);
+    reg.RegisterByName("ThreadManForUser", "sceKernelReferThreadRunStatus", HleReferThreadRunStatus);
     reg.RegisterByName("ThreadManForUser", "sceKernelSleepThread", HleSleepThread);
     reg.RegisterByName("ThreadManForUser", "sceKernelWakeupThread", HleWakeupThread);
     reg.RegisterByName("ThreadManForUser", "sceKernelDelayThread", HleDelayThread);

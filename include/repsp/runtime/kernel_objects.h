@@ -23,6 +23,7 @@ enum class KernelObjectType
     kFile,
     kModule,
     kVpl,
+    kMutex,
 };
 
 enum class LookupStatus

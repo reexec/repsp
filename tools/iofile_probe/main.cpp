@@ -191,6 +191,9 @@ int main()
             "videocodec.prx",
             "mpegbase.prx",
             "mpeg.prx",
+            "psmf.prx",
+            "libpsmfplayer.prx",
+            "libfont.prx",
         };
         for (const char* name : kWhitelistPrxs)
         {
