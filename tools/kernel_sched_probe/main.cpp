@@ -110,6 +110,7 @@ constexpr uint32_t kAddrPollTimeoutLow = 0x0880E080u;
 constexpr uint32_t kAddrPollTimeoutHigh = 0x0880E090u;
 
 int32_t g_mutex = 0;
+int32_t g_mutex_main_thid = 0;
 int32_t g_vpl = 0;
 uint32_t g_vpl_waiter_addr = 0;
 int32_t g_poll_sema = 0;
@@ -599,6 +600,18 @@ void FakeCallGuest(uint32_t addr)
     case kAddrMutexWaiter:
     {
         TEST_ASSERT(HleCall("sceKernelGetThreadCurrentPriority") == 0x18u);
+        {
+            auto& mem = GetGuestMemory();
+            mem.WriteU32(0x09000D80u, 48u);
+            TEST_ASSERT(HleCall("sceKernelReferThreadRunStatus", 0u, 0x09000D80u) == 0);
+            TEST_ASSERT(mem.ReadU32(0x09000D84u) == 1u);    // running
+            TEST_ASSERT(mem.ReadU32(0x09000D88u) == 0x18u); // current priority
+            mem.WriteU32(0x09000D80u, 48u);
+            TEST_ASSERT(HleCall("sceKernelReferThreadRunStatus", static_cast<uint32_t>(g_mutex_main_thid), 0x09000D80u) == 0);
+            TEST_ASSERT(mem.ReadU32(0x09000D84u) != 1u);    // the main thread is not the one running
+            TEST_ASSERT(static_cast<int32_t>(HleCall("sceKernelReferThreadRunStatus", 0x7FFFu, 0x09000D80u))
+                        == kSceKernelErrorUnknownThid);
+        }
         TEST_ASSERT(HleCall("sceKernelLockMutex", static_cast<uint32_t>(g_mutex), 1u, 0u) == 0);
         // Owned by this thread now: another thread's TryLock would fail, and unlocking works.
         TEST_ASSERT(HleCall("sceKernelUnlockMutex", static_cast<uint32_t>(g_mutex), 1u) == 0);
@@ -974,6 +987,7 @@ int main()
     g_log.clear();
     int32_t t_mutex = GetScheduler().CreateThread("mutex_main", kAddrMutexMain, 0x20, 0x4000, 0, 0);
     TEST_ASSERT(t_mutex > 0);
+    g_mutex_main_thid = t_mutex;
     GetScheduler().Run(t_mutex);
     TEST_ASSERT((g_log == std::vector<std::string>{ "mutex_waiter:got", "exit_delete:run", "mutex:done" }));
 

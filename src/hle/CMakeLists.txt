@@ -55,6 +55,7 @@ target_link_libraries(repsp_hle_atrac PUBLIC repsp_recomp repsp_codec)
 
 target_sources(repsp_hle_mpeg PRIVATE
     mpeg/hle_mpeg.cpp
+    mpeg/psmf_player.cpp
 )
 target_link_libraries(repsp_hle_mpeg PUBLIC repsp_recomp repsp_codec)
 
