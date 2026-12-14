@@ -3,6 +3,7 @@
 #include "repsp/hle/umd.h"
 #include "repsp/recomp/recomp_helpers.h"
 #include "repsp/runtime/log.h"
+#include "repsp/runtime/kernel_objects.h"
 #include "repsp/runtime/nid_registry.h"
 #include "repsp/runtime/scheduler.h"
 #include "repsp/runtime/vfs.h"
@@ -35,8 +36,34 @@ public:
         drive_stat_ = kUmdDefaultReadyStat;
         transition_pending_ = false;
         ready_delay_ms_ = kDefaultReadyDelayMs;
+        callback_uid_ = 0;
         ++generation_;
         cv_.notify_all();
+    }
+
+    // PSPSDK pspumd.h sceUmdRegisterUMDCallBack: the UMD driver keeps one callback that is
+    // notified with the new drive state whenever it changes.
+    void SetCallback(runtime::KernelUid cb_uid)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        callback_uid_ = cb_uid;
+    }
+
+    bool ClearCallback(runtime::KernelUid cb_uid)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (callback_uid_ != cb_uid)
+        {
+            return false;
+        }
+        callback_uid_ = 0;
+        return true;
+    }
+
+    runtime::KernelUid GetCallback() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return callback_uid_;
     }
 
     bool IsReplacePermitted() const
@@ -62,7 +89,7 @@ public:
         }
         if (promoted)
         {
-            runtime::GetScheduler().WakeAllWaiters(runtime::WaitType::kUmd, 0, 0);
+            OnStateChanged(stat);
         }
         return stat;
     }
@@ -106,7 +133,7 @@ public:
             cv_.notify_all();
         }
         runtime::Log(runtime::LogLevel::kInfo, "[UMD] Disc ejected (stat=0x%02X)", kUmdNotPresent);
-        runtime::GetScheduler().WakeAllWaiters(runtime::WaitType::kUmd, 0, 0);
+        OnStateChanged(kUmdNotPresent);
         return {true, {}};
     }
 
@@ -166,11 +193,22 @@ public:
         }
         runtime::Log(runtime::LogLevel::kInfo, "[UMD] Disc inserted: %s (stat=0x%02X, ready_delay=%u ms)",
                      disc_root.string().c_str(), stat_after, delay_ms);
-        runtime::GetScheduler().WakeAllWaiters(runtime::WaitType::kUmd, 0, 0);
+        OnStateChanged(stat_after);
         return {true, {}};
     }
 
 private:
+    // Called without mutex_ held: wakes drive-state waiters and notifies the registered callback.
+    void OnStateChanged(uint32_t stat)
+    {
+        runtime::GetScheduler().WakeAllWaiters(runtime::WaitType::kUmd, 0, 0);
+        const runtime::KernelUid cb_uid = GetCallback();
+        if (cb_uid != 0)
+        {
+            runtime::GetScheduler().NotifyCallback(cb_uid, static_cast<int32_t>(stat));
+        }
+    }
+
     bool AdvanceStateLocked()
     {
         if (transition_pending_ && std::chrono::steady_clock::now() >= ready_at_)
@@ -227,7 +265,7 @@ private:
             {
                 lock.unlock();
                 runtime::Log(runtime::LogLevel::kInfo, "[UMD] Disc ready (stat=0x%02X)", kUmdDefaultReadyStat);
-                runtime::GetScheduler().WakeAllWaiters(runtime::WaitType::kUmd, 0, 0);
+                OnStateChanged(kUmdDefaultReadyStat);
                 lock.lock();
             }
         }
@@ -243,6 +281,7 @@ private:
     std::chrono::steady_clock::time_point ready_at_{};
     uint32_t ready_delay_ms_ = kDefaultReadyDelayMs;
     uint64_t generation_ = 0;
+    runtime::KernelUid callback_uid_ = 0;
 };
 
 UmdController& GetController()
@@ -291,7 +330,8 @@ namespace repsp::hle::kernel::detail
 namespace
 {
 
-int32_t WaitDriveStatLoop(uint32_t wanted_stat, bool has_timeout, uint32_t timeout_us, const char* wait_name)
+int32_t WaitDriveStatLoop(uint32_t wanted_stat, bool has_timeout, uint32_t timeout_us, bool allow_callbacks,
+                          const char* wait_name)
 {
     const auto start = std::chrono::steady_clock::now();
     for (;;)
@@ -319,7 +359,7 @@ int32_t WaitDriveStatLoop(uint32_t wanted_stat, bool has_timeout, uint32_t timeo
             0,
             wait_name,
             timeout_ptr,
-            false,
+            allow_callbacks,
             [wanted_stat]() { return (umd::GetDriveStat() & wanted_stat) == 0; });
         if (res != 0)
         {
@@ -366,14 +406,52 @@ void HleUmdReplaceProhibit()
 void HleUmdWaitDriveStat()
 {
     const uint32_t stat = recomp::Arg<uint32_t>(0);
-    recomp::Return(WaitDriveStatLoop(stat, false, 0, "sceUmdWaitDriveStat"));
+    recomp::Return(WaitDriveStatLoop(stat, false, 0, false, "sceUmdWaitDriveStat"));
 }
 
 void HleUmdWaitDriveStatWithTimer()
 {
     const uint32_t stat = recomp::Arg<uint32_t>(0);
     const uint32_t timeout = recomp::Arg<uint32_t>(1);
-    recomp::Return(WaitDriveStatLoop(stat, true, timeout, "sceUmdWaitDriveStatWithTimer"));
+    recomp::Return(WaitDriveStatLoop(stat, true, timeout, false, "sceUmdWaitDriveStatWithTimer"));
+}
+
+// PSPSDK pspumd.h: int sceUmdWaitDriveStatCB(int stat, unsigned int timeout). Same wait as
+// sceUmdWaitDriveStatWithTimer, but callbacks run while the thread waits.
+void HleUmdWaitDriveStatCB()
+{
+    const uint32_t stat = recomp::Arg<uint32_t>(0);
+    const uint32_t timeout = recomp::Arg<uint32_t>(1);
+    recomp::Return(WaitDriveStatLoop(stat, true, timeout, true, "sceUmdWaitDriveStatCB"));
+}
+
+// PSPSDK pspumd.h: int sceUmdRegisterUMDCallBack(int cbid). The callback is notified with the
+// drive state on every change. The firmware's error code for a uid that is not a callback is
+// not confirmed, so such a uid is logged and accepted (notifying it later is a no-op).
+void HleUmdRegisterUMDCallBack()
+{
+    const auto cb_uid = recomp::Arg<runtime::KernelUid>(0);
+    std::shared_ptr<void> obj;
+    if (runtime::GetKernelObjects().Lookup(cb_uid, runtime::KernelObjectType::kCallback, &obj) !=
+        runtime::LookupStatus::kOk)
+    {
+        runtime::Log(runtime::LogLevel::kWarn, "[UMD] sceUmdRegisterUMDCallBack(0x%X): not a callback uid", cb_uid);
+    }
+    umd::GetController().SetCallback(cb_uid);
+    runtime::Log(runtime::LogLevel::kDebug, "[UMD] sceUmdRegisterUMDCallBack(cbid=0x%X)", cb_uid);
+    recomp::Return(0);
+}
+
+// PSPSDK pspumd.h: int sceUmdUnRegisterUMDCallBack(int cbid). Unregistering a uid that is not
+// the registered one has no confirmed error code; it is logged and returns 0.
+void HleUmdUnRegisterUMDCallBack()
+{
+    const auto cb_uid = recomp::Arg<runtime::KernelUid>(0);
+    if (!umd::GetController().ClearCallback(cb_uid))
+    {
+        runtime::Log(runtime::LogLevel::kWarn, "[UMD] sceUmdUnRegisterUMDCallBack(0x%X): not registered", cb_uid);
+    }
+    recomp::Return(0);
 }
 
 void HleUmdCancelWaitDriveStat()
@@ -411,6 +489,9 @@ void RegisterUmd()
     reg.RegisterByName("sceUmdUser", "sceUmdWaitDriveStat", HleUmdWaitDriveStat);
     reg.RegisterByName("sceUmdUser", "sceUmdWaitDriveStatWithTimer", HleUmdWaitDriveStatWithTimer);
     reg.RegisterByName("sceUmdUser", "sceUmdCancelWaitDriveStat", HleUmdCancelWaitDriveStat);
+    reg.RegisterByName("sceUmdUser", "sceUmdWaitDriveStatCB", HleUmdWaitDriveStatCB);
+    reg.RegisterByName("sceUmdUser", "sceUmdRegisterUMDCallBack", HleUmdRegisterUMDCallBack);
+    reg.RegisterByName("sceUmdUser", "sceUmdUnRegisterUMDCallBack", HleUmdUnRegisterUMDCallBack);
 }
 
 } // namespace repsp::hle::kernel::detail

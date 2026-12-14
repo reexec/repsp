@@ -75,6 +75,15 @@ constexpr RawNidDef kKnownNames[] = {
     { "ThreadManForUser", "sceKernelDeleteVpl" },
     { "ThreadManForUser", "sceKernelAllocateVpl" },
     { "ThreadManForUser", "sceKernelFreeVpl" },
+    { "ThreadManForUser", "sceKernelCreateMutex" },
+    { "ThreadManForUser", "sceKernelDeleteMutex" },
+    { "ThreadManForUser", "sceKernelLockMutex" },
+    { "ThreadManForUser", "sceKernelUnlockMutex" },
+    { "ThreadManForUser", "sceKernelCreateMbx" },
+    { "ThreadManForUser", "sceKernelDeleteMbx" },
+    { "ThreadManForUser", "sceKernelSendMbx" },
+    { "ThreadManForUser", "sceKernelPollMbx" },
+    { "ThreadManForUser", "sceKernelReferThreadRunStatus" },
 
     // IoFileMgrForUser
     { "IoFileMgrForUser", "sceIoOpen" },
@@ -244,6 +253,7 @@ constexpr RawNidDef kKnownNames[] = {
     { "sceUtility", "sceUtilityNetconfGetStatus" },
     { "sceUtility", "sceUtilityNetconfUpdate" },
     { "sceUtility", "sceUtilityNetconfShutdownStart" },
+    { "sceUtility", "sceUtilityMsgDialogAbort" },
 
     // sceRtc
     { "sceRtc", "sceRtcGetCurrentClock" },
@@ -293,10 +303,14 @@ constexpr RawNidDef kKnownNames[] = {
     { "sceAtrac3plus", "sceAtracGetBufferInfoForReseting" },
     { "sceAtrac3plus", "sceAtracGetBufferInfoForResetting" },
     { "sceAtrac3plus", "sceAtracGetInternalErrorInfo" },
+    { "sceAtrac3plus", "sceAtracSetSecondBuffer" },
+    { "sceAtrac3plus", "sceAtracGetSecondBufferInfo" },
+    { "sceAtrac3plus", "sceAtracGetNextDecodePosition" },
 
     // sceImpose
     { "sceImpose", "sceImposeSetLanguageMode" },
     { "sceImpose", "sceImposeSetUMDPopup" },
+    { "sceImpose", "sceImposeGetLanguageMode" },
 
     // sceHprm
     { "sceHprm", "sceHprmPeekLatch" },
@@ -321,6 +335,18 @@ constexpr RawNidDef kKnownNames[] = {
     { "sceNetAdhocctl", "sceNetAdhocctlTerm" },
     { "sceNetAdhocctl", "sceNetAdhocctlAddHandler" },
     { "sceNetAdhocctl", "sceNetAdhocctlDelHandler" },
+    { "sceNetAdhocctl", "sceNetAdhocctlScan" },
+    { "sceNetAdhocctl", "sceNetAdhocctlConnect" },
+    { "sceNetAdhocctl", "sceNetAdhocctlDisconnect" },
+    { "sceNetAdhocctl", "sceNetAdhocctlJoin" },
+    { "sceNetAdhocctl", "sceNetAdhocctlCreate" },
+    { "sceNetAdhocctl", "sceNetAdhocctlCreateEnterGameMode" },
+    { "sceNetAdhocctl", "sceNetAdhocctlJoinEnterGameMode" },
+    { "sceNetAdhocctl", "sceNetAdhocctlGetState" },
+    { "sceNetAdhocctl", "sceNetAdhocctlGetScanInfo" },
+    { "sceNetAdhocctl", "sceNetAdhocctlGetNameByAddr" },
+    { "sceNetAdhocctl", "sceNetAdhocctlGetPeerInfo" },
+    { "sceNetAdhocctl", "sceNetAdhocctlGetParameter" },
 
     // sceNetAdhocMatching
     { "sceNetAdhocMatching", "sceNetAdhocMatchingInit" },
@@ -332,6 +358,25 @@ constexpr RawNidDef kKnownNames[] = {
     { "sceNetAdhocMatching", "sceNetAdhocMatchingSelectTarget" },
     { "sceNetAdhocMatching", "sceNetAdhocMatchingCancelTarget" },
     { "sceNetAdhocMatching", "sceNetAdhocMatchingSetHelloOpt" },
+    { "sceNetAdhocMatching", "sceNetAdhocMatchingCancelTargetWithOpt" },
+    { "sceNetAdhocMatching", "sceNetAdhocMatchingSendData" },
+
+    // sceWlanDrv
+    { "sceWlanDrv", "sceWlanGetEtherAddr" },
+
+    // scePsmfPlayer
+    { "scePsmfPlayer", "scePsmfPlayerCreate" },
+    { "scePsmfPlayer", "scePsmfPlayerDelete" },
+    { "scePsmfPlayer", "scePsmfPlayerSetPsmf" },
+    { "scePsmfPlayer", "scePsmfPlayerReleasePsmf" },
+    { "scePsmfPlayer", "scePsmfPlayerStart" },
+    { "scePsmfPlayer", "scePsmfPlayerStop" },
+    { "scePsmfPlayer", "scePsmfPlayerUpdate" },
+    { "scePsmfPlayer", "scePsmfPlayerGetVideoData" },
+    { "scePsmfPlayer", "scePsmfPlayerGetCurrentStatus" },
+    { "scePsmfPlayer", "scePsmfPlayerGetPsmfInfo" },
+    { "scePsmfPlayer", "scePsmfPlayerConfigPlayer" },
+    { "scePsmfPlayer", "scePsmfPlayerChangePlayMode" },
 
     // sceMpeg
     { "sceMpeg", "sceMpegAvcDecode" },
