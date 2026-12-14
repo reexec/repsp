@@ -174,6 +174,7 @@ int main()
 
     // 1. State transition check + double start error + missing save on AUTOLOAD.
     TEST_ASSERT(CallNid(kNidSavedataGetStatus) == 0);
+    TEST_ASSERT(CallNid(kNidMsgDialogGetStatus) == 0); // no dialog has started yet
     WriteZeroedParam(kSaveParamAddr, kSavedataParamSize);
     mem.WriteU32(kSaveParamAddr + 0x30u, kSavedataModeAutoload);
     WriteGuestCString(kSaveParamAddr + 0x3Cu, "TEST00001", 13);
@@ -395,6 +396,10 @@ int main()
     TEST_ASSERT(mem.ReadU32(kSaveParamAddr + 0x1Cu) == 0u);
     TEST_ASSERT(!std::filesystem::exists(temp_guard.dir / "TEST00001SLOT02"));
 
+    // 5b. The savedata utility ran last: it reports NONE, MsgDialogGetStatus fails (shared type).
+    TEST_ASSERT(CallNid(kNidSavedataGetStatus) == 0);
+    TEST_ASSERT(CallNid(kNidMsgDialogGetStatus) == repsp::hle::kSceUtilityErrorInvalidStatus);
+
     // 6. MsgDialog text + SetDialogPolicy (Yes and No) + error mode.
     std::string captured_text;
     repsp::hle::utility::ChoiceKind captured_choice = repsp::hle::utility::ChoiceKind::kNone;
@@ -420,6 +425,9 @@ int main()
     TEST_ASSERT(CallNid(kNidMsgDialogShutdownStart) == 0);
     TEST_ASSERT(CallNid(kNidMsgDialogGetStatus) == 4);
     TEST_ASSERT(CallNid(kNidMsgDialogGetStatus) == 0);
+    // The MsgDialog ran last: the roles swap.
+    TEST_ASSERT(CallNid(kNidMsgDialogGetStatus) == 0);
+    TEST_ASSERT(CallNid(kNidSavedataGetStatus) == repsp::hle::kSceUtilityErrorInvalidStatus);
     TEST_ASSERT(captured_text == "Create new save file?");
     TEST_ASSERT(captured_choice == repsp::hle::utility::ChoiceKind::kYesNo);
     TEST_ASSERT(mem.ReadU32(kMsgParamAddr + 0x240u) == 1u); // YES

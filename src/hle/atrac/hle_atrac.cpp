@@ -26,9 +26,11 @@ constexpr uint32_t kFourCcFact = 0x74636166u; // "fact" LE
 constexpr uint32_t kFourCcSmpl = 0x6C706D73u; // "smpl" LE
 constexpr uint32_t kFourCcData = 0x61746164u; // "data" LE
 
-// ATRAC3plus WAVEFORMATEXTENSIBLE SubFormat GUID: {BFAA23E9-58CB-4144-A119-FFFA01E4CE62}.
+// ATRAC3plus WAVEFORMATEXTENSIBLE SubFormat GUID {E923AABF-CB58-4471-A119-FFFA01E4CE62},
+// serialized like a Microsoft GUID struct: Data1 (32-bit), Data2 and Data3 (16-bit) little-endian,
+// then Data4's 8 bytes as-is. Real .AT3 files carry exactly these bytes.
 constexpr std::array<uint8_t, 16> kAtrac3PlusSubFormatGuid = {
-    0xE9, 0x23, 0xAA, 0xBF, 0xCB, 0x58, 0x44, 0x41,
+    0xBF, 0xAA, 0x23, 0xE9, 0x58, 0xCB, 0x71, 0x44,
     0xA1, 0x19, 0xFF, 0xFA, 0x01, 0xE4, 0xCE, 0x62,
 };
 
@@ -929,6 +931,71 @@ void HleAtracGetSoundSample()
     recomp::Return(int32_t{ 0 });
 }
 
+// PSPSDK pspatrac3.h: int sceAtracGetSecondBufferInfo(int atracID, u32 *puiPosition, u32 *puiDataByte).
+// repsp keeps whole-file handles in memory and does not implement second buffers, so the answer
+// is PSP_ATRAC_ERROR_NONEED_SECOND_BUFFER with both outputs zeroed. For a streamed handle the
+// firmware's answer is not confirmed (it may need one for a loop tail); that case is logged.
+void HleAtracGetSecondBufferInfo()
+{
+    const int32_t id = recomp::Arg<int32_t>(0);
+    const uint32_t pos_addr = recomp::Arg<uint32_t>(1);
+    const uint32_t bytes_addr = recomp::Arg<uint32_t>(2);
+
+    auto& mem = runtime::GetGuestMemory();
+    std::lock_guard<std::mutex> lock(g_atrac.mutex);
+    AtracHandle* h = FindHandle(id);
+    if (h == nullptr)
+    {
+        recomp::Return(kSceAtracErrorBadAtracId);
+        return;
+    }
+    if (!h->all_in_memory)
+    {
+        runtime::Log(runtime::LogLevel::kWarn,
+                     "[sceAtrac] GetSecondBufferInfo(id=%d) on a streamed handle: second buffers are not implemented",
+                     id);
+    }
+    if (pos_addr != 0 && mem.IsValidAddress(pos_addr, 4))
+    {
+        mem.WriteU32(pos_addr, 0u);
+    }
+    if (bytes_addr != 0 && mem.IsValidAddress(bytes_addr, 4))
+    {
+        mem.WriteU32(bytes_addr, 0u);
+    }
+    recomp::Return(kSceAtracErrorNoNeedSecondBuffer);
+}
+
+// PSPSDK pspatrac3.h: int sceAtracGetNextDecodePosition(int atracID, u32 *puiSamplePosition).
+// Writes the next sample sceAtracDecodeData will output, in audible samples (encoder delay
+// removed, as sceAtracGetSoundSample reports), or returns PSP_ATRAC_ERROR_ALLDATA_WAS_DECODED
+// once the end has been output (inferred).
+void HleAtracGetNextDecodePosition()
+{
+    const int32_t id = recomp::Arg<int32_t>(0);
+    const uint32_t pos_addr = recomp::Arg<uint32_t>(1);
+
+    auto& mem = runtime::GetGuestMemory();
+    std::lock_guard<std::mutex> lock(g_atrac.mutex);
+    AtracHandle* h = FindHandle(id);
+    if (h == nullptr)
+    {
+        recomp::Return(kSceAtracErrorBadAtracId);
+        return;
+    }
+    if (h->decoded_all)
+    {
+        recomp::Return(kSceAtracErrorAllDataWasDecoded);
+        return;
+    }
+    const uint32_t audible = (h->raw_pos > h->encoder_delay) ? h->raw_pos - h->encoder_delay : 0u;
+    if (pos_addr != 0 && mem.IsValidAddress(pos_addr, 4))
+    {
+        mem.WriteU32(pos_addr, audible);
+    }
+    recomp::Return(int32_t{ 0 });
+}
+
 void HleAtracGetBufferInfoForReseting()
 {
     const int32_t id = recomp::Arg<int32_t>(0);
@@ -1103,6 +1170,8 @@ void Register()
     reg.RegisterByName(
         "sceAtrac3plus", "sceAtracGetBufferInfoForReseting", HleAtracGetBufferInfoForReseting);
     reg.RegisterByName("sceAtrac3plus", "sceAtracGetInternalErrorInfo", HleAtracGetInternalErrorInfo);
+    reg.RegisterByName("sceAtrac3plus", "sceAtracGetSecondBufferInfo", HleAtracGetSecondBufferInfo);
+    reg.RegisterByName("sceAtrac3plus", "sceAtracGetNextDecodePosition", HleAtracGetNextDecodePosition);
 }
 
 void Shutdown()

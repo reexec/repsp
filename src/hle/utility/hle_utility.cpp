@@ -123,6 +123,9 @@ struct UtilityState
     Config config;
     bool registered = false;
     ActiveDialogType active_type = ActiveDialogType::kNone;
+    // Type of the dialog that last started; kept after it finishes. The utility dialogs share
+    // one current type, so GetStatus for another type fails (see GetStatusForType).
+    ActiveDialogType last_type = ActiveDialogType::kNone;
     int32_t dialog_status = kDialogStatusNone;
     DialogPolicy policy;
     Stats stats;
@@ -811,6 +814,7 @@ bool ExecuteSavedataInit(uint32_t param_addr, int32_t& hle_ret_out, char (&stop_
                      : kSceUtilitySavedataErrorLoadParam);
         std::lock_guard<std::mutex> lock(g_mutex);
         g_state.active_type = ActiveDialogType::kSavedata;
+        g_state.last_type = ActiveDialogType::kSavedata;
         g_state.dialog_status = kDialogStatusInit;
         ++g_state.stats.savedata_init_calls;
         if (mode < g_state.stats.savedata_mode_counts.size())
@@ -1273,6 +1277,7 @@ bool ExecuteSavedataInit(uint32_t param_addr, int32_t& hle_ret_out, char (&stop_
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_state.active_type = ActiveDialogType::kSavedata;
+        g_state.last_type = ActiveDialogType::kSavedata;
         g_state.dialog_status = kDialogStatusInit;
         ++g_state.stats.savedata_init_calls;
         if (mode < g_state.stats.savedata_mode_counts.size())
@@ -1301,13 +1306,19 @@ void HleUtilitySavedataInitStart()
     recomp::Return(static_cast<uint32_t>(ret));
 }
 
-void HleUtilitySavedataGetStatus()
+// GetStatus for `type`. The active dialog of that type reports its status (INIT advances to
+// VISIBLE, FINISHED returns to NONE). With no dialog active, NONE is reported only when no
+// dialog has started yet or the last one was of this type; otherwise another utility owns the
+// shared dialog state and the call fails. The firmware's error value is not confirmed: a
+// consumer only needs a value outside 0..4 there, and kSceUtilityErrorInvalidStatus matches
+// what wrong-type Update/ShutdownStart return (inferred).
+int32_t GetStatusForTypeLocked(ActiveDialogType type)
 {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_state.active_type != ActiveDialogType::kSavedata)
+    if (g_state.active_type != type)
     {
-        recomp::Return(static_cast<uint32_t>(kDialogStatusNone));
-        return;
+        const bool other_owns = g_state.active_type != ActiveDialogType::kNone ||
+                                (g_state.last_type != ActiveDialogType::kNone && g_state.last_type != type);
+        return other_owns ? kSceUtilityErrorInvalidStatus : kDialogStatusNone;
     }
     const int32_t current = g_state.dialog_status;
     if (current == kDialogStatusInit)
@@ -1319,7 +1330,13 @@ void HleUtilitySavedataGetStatus()
         g_state.dialog_status = kDialogStatusNone;
         g_state.active_type = ActiveDialogType::kNone;
     }
-    recomp::Return(static_cast<uint32_t>(current));
+    return current;
+}
+
+void HleUtilitySavedataGetStatus()
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    recomp::Return(static_cast<uint32_t>(GetStatusForTypeLocked(ActiveDialogType::kSavedata)));
 }
 
 void HleUtilitySavedataUpdate()
@@ -1434,6 +1451,7 @@ void HleUtilityMsgDialogInitStart()
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_state.active_type = ActiveDialogType::kMsgDialog;
+        g_state.last_type = ActiveDialogType::kMsgDialog;
         g_state.dialog_status = kDialogStatusInit;
         ++g_state.stats.msgdialog_init_calls;
 
@@ -1454,22 +1472,7 @@ void HleUtilityMsgDialogInitStart()
 void HleUtilityMsgDialogGetStatus()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_state.active_type != ActiveDialogType::kMsgDialog)
-    {
-        recomp::Return(static_cast<uint32_t>(kDialogStatusNone));
-        return;
-    }
-    const int32_t current = g_state.dialog_status;
-    if (current == kDialogStatusInit)
-    {
-        g_state.dialog_status = kDialogStatusVisible;
-    }
-    else if (current == kDialogStatusFinished)
-    {
-        g_state.dialog_status = kDialogStatusNone;
-        g_state.active_type = ActiveDialogType::kNone;
-    }
-    recomp::Return(static_cast<uint32_t>(current));
+    recomp::Return(static_cast<uint32_t>(GetStatusForTypeLocked(ActiveDialogType::kMsgDialog)));
 }
 
 void HleUtilityMsgDialogUpdate()
@@ -1604,6 +1607,7 @@ void Shutdown()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_state.active_type = ActiveDialogType::kNone;
+    g_state.last_type = ActiveDialogType::kNone;
     g_state.dialog_status = kDialogStatusNone;
     g_state.registered = false;
 }
