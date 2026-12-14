@@ -113,8 +113,18 @@ public:
     SwapResult InsertDisc(const std::filesystem::path& disc_root)
     {
         std::error_code ec;
-        if (disc_root.empty() || !std::filesystem::exists(disc_root, ec) ||
-            !std::filesystem::is_directory(disc_root, ec))
+        std::shared_ptr<const module::IsoImage> image;
+        if (!disc_root.empty() && std::filesystem::is_regular_file(disc_root, ec))
+        {
+            std::string error;
+            image = module::IsoImage::Open(disc_root, &error);
+            if (image == nullptr)
+            {
+                return {false, "Disc image could not be opened: " + error};
+            }
+        }
+        else if (disc_root.empty() || !std::filesystem::exists(disc_root, ec) ||
+                 !std::filesystem::is_directory(disc_root, ec))
         {
             return {false, "Disc directory does not exist"};
         }
@@ -127,8 +137,16 @@ public:
             {
                 return {false, "UMD replacement is not permitted by the game"};
             }
-            runtime::GetVfs().Mount("disc0", disc_root, true);
-            runtime::GetVfs().Mount("umd0", disc_root, true);
+            if (image != nullptr)
+            {
+                runtime::GetVfs().MountImage("disc0", image);
+                runtime::GetVfs().MountImage("umd0", image);
+            }
+            else
+            {
+                runtime::GetVfs().Mount("disc0", disc_root, true);
+                runtime::GetVfs().Mount("umd0", disc_root, true);
+            }
             ++generation_;
             delay_ms = ready_delay_ms_;
             if (delay_ms == 0)

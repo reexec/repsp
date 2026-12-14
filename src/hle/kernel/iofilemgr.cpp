@@ -9,6 +9,8 @@
 #include "repsp/runtime/vfs.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -40,6 +42,10 @@ struct IoFileEntry
 {
     int32_t fd = -1;
     std::FILE* fp = nullptr;
+    // Image-backed files (disc images, sce_lbn ranges): a byte range of the image.
+    std::shared_ptr<const module::IsoImage> image;
+    uint32_t image_lba = 0;
+    uint64_t image_size = 0;
     std::string guest_path;
     uint32_t flags = 0;
     uint64_t offset = 0;
@@ -188,39 +194,74 @@ std::FILE* OpenHostFile(const std::filesystem::path& host_path, uint32_t flags, 
     return fp;
 }
 
-int32_t DoOpen(const std::string& path, uint32_t flags, std::shared_ptr<IoFileEntry>* out_entry)
+bool ParseLbnNumber(const std::string& text, uint64_t* out)
 {
-    const uint32_t access = flags & 0x0003u;
-    const bool for_write = (access == kPspOWrOnly || access == kPspORdWr) ||
-                           ((flags & (kPspOCreat | kPspOTrunc)) != 0);
-
-    std::filesystem::path host_path;
-    std::string normalized;
-    auto st = runtime::GetVfs().Resolve(path, for_write, &host_path, &normalized);
-    if (st != runtime::VfsResolveStatus::kOk)
+    if (text.empty())
     {
-        if (st == runtime::VfsResolveStatus::kNoSuchDevice && IsUmdGuestPath(path) && !IsUmdDiscPresent())
-        {
-            return kSceKernelErrorErrnoEnodev;
-        }
-        return MapVfsError(st);
+        return false;
     }
-
-    int32_t err = 0;
-    std::FILE* fp = OpenHostFile(host_path, flags, &err);
-    if (fp == nullptr)
+    int base = 10;
+    std::string digits = text;
+    if (digits.size() > 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X'))
     {
-        return err;
+        base = 16;
+        digits = digits.substr(2);
     }
+    if (digits.empty())
+    {
+        return false;
+    }
+    char* end = nullptr;
+    const unsigned long long value = std::strtoull(digits.c_str(), &end, base);
+    if (end == nullptr || *end != '\0')
+    {
+        return false;
+    }
+    *out = static_cast<uint64_t>(value);
+    return true;
+}
 
-    auto entry = std::make_shared<IoFileEntry>();
-    entry->fp = fp;
-    entry->guest_path = normalized;
-    entry->flags = flags;
-    entry->offset = 0;
-    entry->is_umd_device = IsUmdGuestPath(normalized);
-    entry->umd_generation = entry->is_umd_device ? GetUmdGeneration() : 0;
+// Parses the last path component "sce_lbn<lbn>_size<size>" (raw UMD sector range;
+// numbers are 0x-prefixed hex or decimal, case-insensitive).
+bool ParseSceLbn(const std::string& path, uint32_t* out_lbn, uint64_t* out_size)
+{
+    const size_t cut = path.find_last_of("/\\:");
+    std::string name = (cut == std::string::npos) ? path : path.substr(cut + 1);
+    for (char& ch : name)
+    {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    constexpr const char* kPrefix = "sce_lbn";
+    constexpr const char* kSizeTag = "_size";
+    if (name.rfind(kPrefix, 0) != 0)
+    {
+        return false;
+    }
+    const size_t size_pos = name.find(kSizeTag);
+    if (size_pos == std::string::npos)
+    {
+        return false;
+    }
+    uint64_t lbn = 0;
+    uint64_t size = 0;
+    if (!ParseLbnNumber(name.substr(7, size_pos - 7), &lbn) ||
+        !ParseLbnNumber(name.substr(size_pos + 5), &size) || lbn > 0xFFFFFFFFull)
+    {
+        return false;
+    }
+    *out_lbn = static_cast<uint32_t>(lbn);
+    *out_size = size;
+    return true;
+}
 
+std::string DeviceOf(const std::string& path)
+{
+    const size_t colon = path.find(':');
+    return colon == std::string::npos ? std::string() : path.substr(0, colon);
+}
+
+int32_t RegisterEntry(const std::shared_ptr<IoFileEntry>& entry, std::shared_ptr<IoFileEntry>* out_entry)
+{
     std::lock_guard<std::mutex> lock(IoMutex());
     while (NextFd() < 3 || IoFiles().find(NextFd()) != IoFiles().end())
     {
@@ -232,12 +273,103 @@ int32_t DoOpen(const std::string& path, uint32_t flags, std::shared_ptr<IoFileEn
     {
         *out_entry = entry;
     }
+    return entry->fd;
+}
 
+int32_t DoOpenSceLbn(const std::string& path, uint32_t flags, uint32_t lbn, uint64_t size,
+                     std::shared_ptr<IoFileEntry>* out_entry)
+{
+    const uint32_t access = flags & 0x0003u;
+    if (access == kPspOWrOnly || access == kPspORdWr || (flags & (kPspOCreat | kPspOTrunc)) != 0)
+    {
+        return kSceKernelErrorErrnoEacces;
+    }
+    auto image = runtime::GetVfs().GetImage(DeviceOf(path));
+    if (image == nullptr)
+    {
+        // Folder mounts have no sector layout; without any disc the device is gone.
+        return IsUmdDiscPresent() ? kSceKernelErrorErrnoEnoent : kSceKernelErrorErrnoEnodev;
+    }
+    const uint64_t start = static_cast<uint64_t>(lbn) * image->block_size();
+    if (start >= image->image_size())
+    {
+        return kSceKernelErrorErrnoEnoent;
+    }
+
+    auto entry = std::make_shared<IoFileEntry>();
+    entry->image = image;
+    entry->image_lba = lbn;
+    entry->image_size = std::min<uint64_t>(size, image->image_size() - start);
+    entry->guest_path = path;
+    entry->flags = flags;
+    entry->is_umd_device = true;
+    entry->umd_generation = GetUmdGeneration();
+    const int32_t fd = RegisterEntry(entry, out_entry);
     if (runtime::GetNidRegistry().IsTraceEnabled())
     {
-        runtime::Log(runtime::LogLevel::kInfo, "[IO] open(\"%s\", flags=0x%X) -> fd=%d", normalized.c_str(), flags, entry->fd);
+        runtime::Log(runtime::LogLevel::kInfo, "[IO] open(\"%s\", flags=0x%X) -> fd=%d (lbn=0x%X size=0x%llX)",
+                     path.c_str(), flags, fd, lbn, static_cast<unsigned long long>(entry->image_size));
     }
-    return entry->fd;
+    return fd;
+}
+
+int32_t DoOpen(const std::string& path, uint32_t flags, std::shared_ptr<IoFileEntry>* out_entry)
+{
+    uint32_t lbn = 0;
+    uint64_t lbn_size = 0;
+    if (IsUmdGuestPath(path) && ParseSceLbn(path, &lbn, &lbn_size))
+    {
+        return DoOpenSceLbn(path, flags, lbn, lbn_size, out_entry);
+    }
+
+    const uint32_t access = flags & 0x0003u;
+    const bool for_write = (access == kPspOWrOnly || access == kPspORdWr) ||
+                           ((flags & (kPspOCreat | kPspOTrunc)) != 0);
+
+    runtime::VfsNode node;
+    std::string normalized;
+    auto st = runtime::GetVfs().ResolveNode(path, for_write, &node, &normalized);
+    if (st != runtime::VfsResolveStatus::kOk)
+    {
+        if (st == runtime::VfsResolveStatus::kNoSuchDevice && IsUmdGuestPath(path) && !IsUmdDiscPresent())
+        {
+            return kSceKernelErrorErrnoEnodev;
+        }
+        return MapVfsError(st);
+    }
+
+    auto entry = std::make_shared<IoFileEntry>();
+    if (node.IsImage())
+    {
+        if (node.entry.is_dir)
+        {
+            return kSceKernelErrorErrnoEacces;
+        }
+        entry->image = node.image;
+        entry->image_lba = node.entry.lba;
+        entry->image_size = node.entry.size;
+    }
+    else
+    {
+        int32_t err = 0;
+        entry->fp = OpenHostFile(node.host_path, flags, &err);
+        if (entry->fp == nullptr)
+        {
+            return err;
+        }
+    }
+    entry->guest_path = normalized;
+    entry->flags = flags;
+    entry->offset = 0;
+    entry->is_umd_device = IsUmdGuestPath(normalized);
+    entry->umd_generation = entry->is_umd_device ? GetUmdGeneration() : 0;
+
+    const int32_t fd = RegisterEntry(entry, out_entry);
+    if (runtime::GetNidRegistry().IsTraceEnabled())
+    {
+        runtime::Log(runtime::LogLevel::kInfo, "[IO] open(\"%s\", flags=0x%X) -> fd=%d", normalized.c_str(), flags, fd);
+    }
+    return fd;
 }
 
 int32_t DoRead(const std::shared_ptr<IoFileEntry>& entry, uint32_t data_addr, uint32_t size)
@@ -255,7 +387,19 @@ int32_t DoRead(const std::shared_ptr<IoFileEntry>& entry, uint32_t data_addr, ui
         return kSceKernelErrorIllegalAddr;
     }
     uint8_t* dst = runtime::GetGuestMemory().Translate(data_addr);
-    size_t read_bytes = std::fread(dst, 1, size, entry->fp);
+    size_t read_bytes = 0;
+    if (entry->image != nullptr)
+    {
+        if (entry->offset < entry->image_size)
+        {
+            const size_t want = static_cast<size_t>(std::min<uint64_t>(size, entry->image_size - entry->offset));
+            read_bytes = entry->image->ReadSectors(entry->image_lba, entry->offset, dst, want);
+        }
+    }
+    else
+    {
+        read_bytes = std::fread(dst, 1, size, entry->fp);
+    }
     entry->offset += read_bytes;
     if (runtime::GetNidRegistry().IsTraceEnabled())
     {
@@ -297,7 +441,7 @@ int32_t DoWrite(int32_t fd, uint32_t data_addr, uint32_t size)
         entry = it->second;
     }
 
-    if ((entry->flags & 0x0003u) == kPspORdOnly)
+    if ((entry->flags & 0x0003u) == kPspORdOnly || entry->fp == nullptr)
     {
         return kSceKernelErrorErrnoEacces;
     }
@@ -314,6 +458,28 @@ int64_t DoSeek(const std::shared_ptr<IoFileEntry>& entry, int64_t offset, int32_
     {
         return kSceKernelErrorErrnoEnodev;
     }
+    if (entry->image != nullptr)
+    {
+        int64_t base = 0;
+        if (whence == kPspSeekSet) base = 0;
+        else if (whence == kPspSeekCur) base = static_cast<int64_t>(entry->offset);
+        else if (whence == kPspSeekEnd) base = static_cast<int64_t>(entry->image_size);
+        else return kSceKernelErrorErrnoEinval;
+        const int64_t image_pos = base + offset;
+        if (image_pos < 0)
+        {
+            return kSceKernelErrorError;
+        }
+        entry->offset = static_cast<uint64_t>(image_pos);
+        if (runtime::GetNidRegistry().IsTraceEnabled())
+        {
+            runtime::Log(runtime::LogLevel::kInfo, "[IO] lseek(fd=%d \"%s\", offset=%lld, whence=%d) -> %lld",
+                         entry->fd, entry->guest_path.c_str(), static_cast<long long>(offset), whence,
+                         static_cast<long long>(image_pos));
+        }
+        return image_pos;
+    }
+
     int origin = SEEK_SET;
     if (whence == kPspSeekSet) origin = SEEK_SET;
     else if (whence == kPspSeekCur) origin = SEEK_CUR;
@@ -645,24 +811,33 @@ void HleIoGetstat()
     }
 
     const std::string path = ReadGuestCString(path_addr);
-    std::filesystem::path host_path;
+    runtime::VfsNode node;
     std::string normalized;
-    const auto st = runtime::GetVfs().Resolve(path, false, &host_path, &normalized);
+    const auto st = runtime::GetVfs().ResolveNode(path, false, &node, &normalized);
     if (st != runtime::VfsResolveStatus::kOk)
     {
         recomp::Return(MapVfsError(st));
         return;
     }
 
-    std::error_code ec;
-    if (!std::filesystem::exists(host_path, ec))
+    bool is_dir = false;
+    uint64_t size = 0;
+    if (node.IsImage())
     {
-        recomp::Return(kSceKernelErrorErrnoEnoent);
-        return;
+        is_dir = node.entry.is_dir;
+        size = is_dir ? 0u : node.entry.size;
     }
-
-    const bool is_dir = std::filesystem::is_directory(host_path, ec);
-    const uint64_t size = is_dir ? 0u : static_cast<uint64_t>(std::filesystem::file_size(host_path, ec));
+    else
+    {
+        std::error_code ec;
+        if (!std::filesystem::exists(node.host_path, ec))
+        {
+            recomp::Return(kSceKernelErrorErrnoEnoent);
+            return;
+        }
+        is_dir = std::filesystem::is_directory(node.host_path, ec);
+        size = is_dir ? 0u : static_cast<uint64_t>(std::filesystem::file_size(node.host_path, ec));
+    }
 
     auto& mem = runtime::GetGuestMemory();
     std::memset(mem.Translate(stat_addr), 0, 0x58u);

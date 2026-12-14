@@ -26,6 +26,7 @@ struct SwapResult
 };
 
 // Host API for UMD drive state and disc replacement. Safe to call from host/UI threads.
+// InsertDisc accepts a disc folder (containing PSP_GAME/) or an ISO9660 image file.
 bool IsReplacePermitted();
 uint32_t GetDriveStat();
 SwapResult EjectDisc();

@@ -45,6 +45,21 @@ void Register(const KernelConfig& config)
 
     for (const auto& m : config.mounts)
     {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(m.host_path, ec))
+        {
+            // A file is a disc image (ISO9660); image mounts are read-only.
+            std::string error;
+            auto image = module::IsoImage::Open(m.host_path, &error);
+            if (image == nullptr)
+            {
+                runtime::Log(runtime::LogLevel::kError, "[Kernel] Cannot mount %s: %s",
+                             m.device.c_str(), error.c_str());
+                continue;
+            }
+            runtime::GetVfs().MountImage(m.device, std::move(image));
+            continue;
+        }
         runtime::GetVfs().Mount(m.device, m.host_path, m.read_only);
     }
 

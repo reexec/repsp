@@ -22,7 +22,7 @@ repsp는 엄격한 하향식 단방향 의존성 규칙을 따릅니다:
 ```mermaid
 flowchart BT
     PLAT["repsp_platform (repsp::platform)<br/>가상 메모리, SEH/신호 보호 실행, 호스트 스레드, SDL3"]
-    MOD["repsp_module (repsp::module)<br/>PARAM.SFO 파서 (ELF/PRX, PBP, ISO9660 예정)"]
+    MOD["repsp_module (repsp::module)<br/>PARAM.SFO 파서, ELF/PRX, ISO9660 이미지 (PBP 예정)"]
     RT["repsp_runtime (repsp::runtime)<br/>GuestMemory (based + 미러 접기), NID 레지스트리, 로그, SHA-1"]
     REC["repsp_recomp (repsp::recomp)<br/>lifter 중립 CPU 계약, MIPS 호출 규약 도우미, C 메모리 접근"]
     HLE["repsp_hle_kernel (repsp::hle_kernel)<br/>펌웨어 커널 HLE 진입점"]
