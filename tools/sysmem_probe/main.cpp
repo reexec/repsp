@@ -208,6 +208,37 @@ int main()
         TEST_ASSERT(static_cast<int32_t>(g_cpu.gpr[2]) == kSceKernelErrorOk);
     }
 
+    // 7b. UtilsForUser libc time functions.
+    {
+        const uint32_t t_addr = 0x09001200u;
+        GetGuestMemory().WriteU32(t_addr, 0u);
+        g_cpu.gpr[4] = t_addr;
+        repsp_recomp_hle_call(ComputeNid("sceKernelLibcTime"));
+        const uint32_t now_sec = g_cpu.gpr[2];
+        TEST_ASSERT(now_sec > 1600000000u); // after 2020-09
+        TEST_ASSERT(GetGuestMemory().ReadU32(t_addr) == now_sec);
+        g_cpu.gpr[4] = 0u;
+        repsp_recomp_hle_call(ComputeNid("sceKernelLibcTime"));
+        TEST_ASSERT(g_cpu.gpr[2] >= now_sec);
+
+        const uint32_t tv_addr = 0x09001210u;
+        g_cpu.gpr[4] = tv_addr;
+        g_cpu.gpr[5] = 0u;
+        repsp_recomp_hle_call(ComputeNid("sceKernelLibcGettimeofday"));
+        TEST_ASSERT(g_cpu.gpr[2] == 0u);
+        TEST_ASSERT(GetGuestMemory().ReadU32(tv_addr) >= now_sec);
+        TEST_ASSERT(GetGuestMemory().ReadU32(tv_addr + 4u) < 1000000u);
+
+        repsp_recomp_hle_call(ComputeNid("sceKernelLibcClock"));
+        const uint32_t c0 = g_cpu.gpr[2];
+        repsp_recomp_hle_call(ComputeNid("sceKernelLibcClock"));
+        TEST_ASSERT(g_cpu.gpr[2] >= c0);
+
+        g_cpu.gpr[4] = 0x09001000u;
+        g_cpu.gpr[5] = 64u;
+        repsp_recomp_hle_call(ComputeNid("sceKernelDcacheWritebackRange"));
+    }
+
     // 8. sceRtcGetCurrentClockLocalTime
     g_cpu.gpr[4] = 0u;
     repsp_recomp_hle_call(ComputeNid("sceRtcGetCurrentClockLocalTime"));
