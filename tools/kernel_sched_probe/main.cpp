@@ -105,6 +105,7 @@ constexpr uint32_t kAddrVplMain = 0x0880E060u;
 constexpr uint32_t kAddrVplWaiter = 0x0880E070u;
 constexpr uint32_t kAddrMutexMain = 0x0880E0A0u;
 constexpr uint32_t kAddrMutexWaiter = 0x0880E0B0u;
+constexpr uint32_t kAddrExitDelete = 0x0880E0C0u;
 constexpr uint32_t kAddrPollTimeoutLow = 0x0880E080u;
 constexpr uint32_t kAddrPollTimeoutHigh = 0x0880E090u;
 
@@ -577,12 +578,27 @@ void FakeCallGuest(uint32_t addr)
         TEST_ASSERT(HleCall("sceKernelUnlockMutex", static_cast<uint32_t>(g_mutex), 1u) == 0);                       // hand-off
         TEST_ASSERT(HleCall("sceKernelWaitThreadEnd", static_cast<uint32_t>(tw), 0u) == 0);
         TEST_ASSERT(HleCall("sceKernelDeleteMutex", static_cast<uint32_t>(g_mutex)) == 0);
+
+        // sceKernelExitDeleteThread ends the calling thread (its stack is freed on exit).
+        WriteStr(0x09000D40u, "exit_delete");
+        int32_t te = static_cast<int32_t>(HleCall("sceKernelCreateThread", 0x09000D40u, kAddrExitDelete, 0x18u, 0x4000u, 0u));
+        TEST_ASSERT(te > 0);
+        TEST_ASSERT(HleCall("sceKernelStartThread", static_cast<uint32_t>(te), 0u, 0u) == 0);
+        TEST_ASSERT(HleCall("sceKernelWaitThreadEnd", static_cast<uint32_t>(te), 0u) == 0);
         g_log.push_back("mutex:done");
         g_cpu.gpr[2] = 0;
         break;
     }
+    case kAddrExitDelete:
+    {
+        g_log.push_back("exit_delete:run");
+        HleCall("sceKernelExitDeleteThread", 0u);
+        TEST_ASSERT(false); // ExitDeleteThread does not return
+        break;
+    }
     case kAddrMutexWaiter:
     {
+        TEST_ASSERT(HleCall("sceKernelGetThreadCurrentPriority") == 0x18u);
         TEST_ASSERT(HleCall("sceKernelLockMutex", static_cast<uint32_t>(g_mutex), 1u, 0u) == 0);
         // Owned by this thread now: another thread's TryLock would fail, and unlocking works.
         TEST_ASSERT(HleCall("sceKernelUnlockMutex", static_cast<uint32_t>(g_mutex), 1u) == 0);
@@ -959,7 +975,7 @@ int main()
     int32_t t_mutex = GetScheduler().CreateThread("mutex_main", kAddrMutexMain, 0x20, 0x4000, 0, 0);
     TEST_ASSERT(t_mutex > 0);
     GetScheduler().Run(t_mutex);
-    TEST_ASSERT((g_log == std::vector<std::string>{ "mutex_waiter:got", "mutex:done" }));
+    TEST_ASSERT((g_log == std::vector<std::string>{ "mutex_waiter:got", "exit_delete:run", "mutex:done" }));
 
     // 18. Scheduler::Poll() expires timed waits (DelayThread & WaitSema timeout) during busy loop
     //     and respects CpuSuspendIntr until resumed.

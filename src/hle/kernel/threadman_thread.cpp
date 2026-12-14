@@ -99,6 +99,21 @@ void HleGetThreadId()
     recomp::Return(runtime::GetScheduler().GetCurrentThreadId());
 }
 
+// PSPSDK pspthreadman.h: int sceKernelGetThreadCurrentPriority(void).
+void HleGetThreadCurrentPriority()
+{
+    auto& sched = runtime::GetScheduler();
+    recomp::Return(sched.GetThreadPriority(sched.GetCurrentThreadId()));
+}
+
+// PSPSDK pspthreadman.h: int sceKernelExitDeleteThread(int status). Exits and deletes the
+// calling thread.
+void HleExitDeleteThread()
+{
+    const int32_t status = recomp::Arg<int32_t>(0);
+    runtime::GetScheduler().ExitThread(status, true);
+}
+
 void HleChangeThreadPriority()
 {
     runtime::KernelUid thid = recomp::Arg<runtime::KernelUid>(0);
@@ -220,6 +235,8 @@ void RegisterThreadManThread()
     reg.RegisterByName("ThreadManForUser", "sceKernelWaitThreadEnd", HleWaitThreadEnd);
     reg.RegisterByName("ThreadManForUser", "sceKernelGetThreadId", HleGetThreadId);
     reg.RegisterByName("ThreadManForUser", "sceKernelChangeThreadPriority", HleChangeThreadPriority);
+    reg.RegisterByName("ThreadManForUser", "sceKernelGetThreadCurrentPriority", HleGetThreadCurrentPriority);
+    reg.RegisterByName("ThreadManForUser", "sceKernelExitDeleteThread", HleExitDeleteThread);
     reg.RegisterByName("ThreadManForUser", "sceKernelSleepThread", HleSleepThread);
     reg.RegisterByName("ThreadManForUser", "sceKernelWakeupThread", HleWakeupThread);
     reg.RegisterByName("ThreadManForUser", "sceKernelDelayThread", HleDelayThread);
