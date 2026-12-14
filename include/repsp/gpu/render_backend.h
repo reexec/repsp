@@ -229,6 +229,9 @@ uint32_t TexelFetch(const DrawState& st, int x, int y);
 void LockGlMutexForTest();
 void UnlockGlMutexForTest();
 float GetLastAppliedAnisotropyForTest();
+// Test hook: decodes level 0 of st as the GL texture cache does (tex_w * tex_h RGBA8 texels into
+// out_rgba8) and returns how many texels fell outside guest memory (decoded as 0).
+uint64_t DecodeTextureForTest(const DrawState& st, uint8_t* out_rgba8);
 
 } // namespace repsp::gpu
 

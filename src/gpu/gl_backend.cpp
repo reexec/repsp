@@ -334,17 +334,17 @@ uint64_t HashBytes(const uint8_t* data, size_t len, uint64_t seed = 146959810393
     return h;
 }
 
+// Hashes the valid guest-memory prefix of [addr, addr + size). A range that runs past the end
+// of a memory region (a texture near the end of VRAM) still hashes its readable part, so the
+// texture cache sees changes to it.
 uint64_t HashGuestRange(uint32_t addr, uint32_t size)
 {
+    size = ValidGuestPrefix(addr, size);
     if (size == 0)
     {
         return 0;
     }
     const auto& mem = runtime::GetGuestMemory();
-    if (!mem.IsValidAddress(addr, size))
-    {
-        return 0;
-    }
     const uint8_t* ptr = mem.Translate(addr);
     if (ptr == nullptr)
     {

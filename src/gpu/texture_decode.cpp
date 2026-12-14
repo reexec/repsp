@@ -4,6 +4,9 @@
 #include "texture_decode.h"
 #include "repsp/runtime/guest_memory.h"
 
+#include <algorithm>
+#include <cstring>
+
 namespace repsp::gpu
 {
 
@@ -222,13 +225,85 @@ uint32_t TexelFetchWithCounter(const DrawState& st, int x, int y, uint64_t* bad_
     }
 }
 
+uint32_t ValidGuestPrefix(uint32_t addr, uint32_t size)
+{
+    const auto& mem = runtime::GetGuestMemory();
+    if (size == 0 || mem.IsValidAddress(addr, size))
+    {
+        return size;
+    }
+    // Largest n in [0, size) with [addr, addr + n) valid; validity is monotonic in n.
+    uint32_t lo = 0;
+    uint32_t hi = size;
+    while (hi - lo > 1u)
+    {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (mem.IsValidAddress(addr, mid))
+        {
+            lo = mid;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+    return mem.IsValidAddress(addr, 1) ? lo : 0u;
+}
+
+namespace
+{
+
+// Rows of a texture that can be decoded from guest memory. A texture whose declared size runs
+// past the end of a memory region (for example a 512x512 texture placed near the end of the
+// 2 MiB VRAM) is decoded only up to the last row group lying wholly in valid memory: one row
+// for linear layouts, 8 for swizzled, 4 for DXT blocks. PSP VRAM mirrors are not emulated.
+int DecodableRows(const DrawState& st)
+{
+    const uint32_t total = ComputeTextureDataSizeBytes(st);
+    if (total == 0 || runtime::GetGuestMemory().IsValidAddress(st.tex_addr, total))
+    {
+        return st.tex_h;
+    }
+    uint32_t group_rows = 1u;
+    if (st.tex_fmt >= kTpsmDxt1)
+    {
+        group_rows = 4u;
+    }
+    else if (st.tex_swizzle)
+    {
+        group_rows = 8u;
+    }
+    const uint32_t groups = (static_cast<uint32_t>(st.tex_h) + group_rows - 1u) / group_rows;
+    const uint32_t group_bytes = total / groups;
+    if (group_bytes == 0)
+    {
+        return 0;
+    }
+    const uint32_t valid_groups = ValidGuestPrefix(st.tex_addr, total) / group_bytes;
+    return static_cast<int>(std::min<uint32_t>(valid_groups * group_rows, static_cast<uint32_t>(st.tex_h)));
+}
+
+} // namespace
+
 void DecodeTextureRgba8(const DrawState& st, uint8_t* out_rgba8, uint64_t* bad_texels)
 {
     if (out_rgba8 == nullptr || st.tex_w <= 0 || st.tex_h <= 0)
     {
         return;
     }
-    for (int y = 0; y < st.tex_h; ++y)
+    const int rows = DecodableRows(st);
+    if (rows < st.tex_h)
+    {
+        // Texels outside guest memory decode as transparent black.
+        const size_t first = static_cast<size_t>(rows) * static_cast<size_t>(st.tex_w) * 4u;
+        const size_t count = static_cast<size_t>(st.tex_h - rows) * static_cast<size_t>(st.tex_w);
+        std::memset(out_rgba8 + first, 0, count * 4u);
+        if (bad_texels != nullptr)
+        {
+            *bad_texels += count;
+        }
+    }
+    for (int y = 0; y < rows; ++y)
     {
         for (int x = 0; x < st.tex_w; ++x)
         {
@@ -295,6 +370,13 @@ uint32_t ComputeTextureLevelDataSizeBytes(const DrawState& st, int level)
     lvl_st.tex_w = st.tex_level_w[level];
     lvl_st.tex_h = st.tex_level_h[level];
     return ComputeTextureDataSizeBytes(lvl_st);
+}
+
+uint64_t DecodeTextureForTest(const DrawState& st, uint8_t* out_rgba8)
+{
+    uint64_t bad = 0;
+    DecodeTextureRgba8(st, out_rgba8, &bad);
+    return bad;
 }
 
 } // namespace repsp::gpu

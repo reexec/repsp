@@ -6,6 +6,7 @@
 #include "repsp/runtime/nid_registry.h"
 #include "repsp/runtime/scheduler.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1128,6 +1129,55 @@ int main()
                 TEST_ASSERT(alpha == kExpectedAlpha[i & 7]);
             }
         }
+    }
+
+    // Texture decode stops at the end of guest memory: a 512x512 8888 texture at VRAM + 0x154000
+    // runs 0x54000 bytes past the 2 MiB VRAM; the rows inside decode normally, the rest are 0.
+    {
+        constexpr uint32_t kVramBase = 0x04000000u;
+        constexpr uint32_t kVramSize = 0x00200000u;
+        constexpr uint32_t kTexAddr = kVramBase + 0x154000u;
+        constexpr int kSize = 512;
+        constexpr int kValidRows = static_cast<int>((kVramBase + kVramSize - kTexAddr) / (kSize * 4u)); // 342
+        for (uint32_t a = kTexAddr; a < kVramBase + kVramSize; a += 4u)
+        {
+            mem.WriteU32(a, 0xFF336699u);
+        }
+        repsp::gpu::DrawState st{};
+        st.tex_enable = 1;
+        st.tex_addr = kTexAddr;
+        st.tex_fmt = 3; // 8888
+        st.tex_w = kSize;
+        st.tex_h = kSize;
+        st.tex_bw = kSize;
+        std::vector<uint8_t> rgba(static_cast<size_t>(kSize) * kSize * 4u, 0xEEu);
+        const uint64_t bad = repsp::gpu::DecodeTextureForTest(st, rgba.data());
+        TEST_ASSERT(bad == static_cast<uint64_t>(kSize - kValidRows) * kSize);
+        auto texel = [&](int x, int y) {
+            const size_t i = (static_cast<size_t>(y) * kSize + static_cast<size_t>(x)) * 4u;
+            return static_cast<uint32_t>(rgba[i]) | (static_cast<uint32_t>(rgba[i + 1]) << 8) |
+                   (static_cast<uint32_t>(rgba[i + 2]) << 16) | (static_cast<uint32_t>(rgba[i + 3]) << 24);
+        };
+        TEST_ASSERT(texel(0, 0) == 0xFF336699u);
+        TEST_ASSERT(texel(kSize - 1, kValidRows - 1) == 0xFF336699u);
+        TEST_ASSERT(texel(0, kValidRows) == 0u);
+        TEST_ASSERT(texel(kSize - 1, kSize - 1) == 0u);
+
+        // Swizzled: whole 8-row groups only (342 rows -> 336).
+        st.tex_swizzle = 1;
+        std::fill(rgba.begin(), rgba.end(), static_cast<uint8_t>(0xEEu));
+        TEST_ASSERT(repsp::gpu::DecodeTextureForTest(st, rgba.data()) ==
+                    static_cast<uint64_t>(kSize - (kValidRows / 8) * 8) * kSize);
+        TEST_ASSERT(texel(0, (kValidRows / 8) * 8 - 1) == 0xFF336699u);
+        TEST_ASSERT(texel(0, (kValidRows / 8) * 8) == 0u);
+
+        // Fully inside VRAM: nothing is cut.
+        st.tex_swizzle = 0;
+        st.tex_addr = kVramBase;
+        st.tex_w = 64;
+        st.tex_h = 64;
+        st.tex_bw = 64;
+        TEST_ASSERT(repsp::gpu::DecodeTextureForTest(st, rgba.data()) == 0u);
     }
 
     std::printf("ge_probe passed.\n");
