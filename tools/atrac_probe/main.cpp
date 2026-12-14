@@ -66,6 +66,8 @@ constexpr uint32_t kNidGetSoundSample = 0xA2BBA8BEu;
 constexpr uint32_t kNidResetPlayPosition = 0x644E5607u;
 constexpr uint32_t kNidGetBufferInfoForReseting = 0xCA3CA3D2u;
 constexpr uint32_t kNidGetInternalErrorInfo = 0xE88F759Bu;
+constexpr uint32_t kNidGetSecondBufferInfo = 0x83E85EA0u;
+constexpr uint32_t kNidGetNextDecodePosition = 0xE23E3A35u;
 
 void PushU16(std::vector<uint8_t>& buf, uint16_t v)
 {
@@ -86,13 +88,55 @@ void PushFourCc(std::vector<uint8_t>& buf, const char* cc)
     buf.insert(buf.end(), cc, cc + 4);
 }
 
+// Serializes "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX" like a Microsoft GUID struct: Data1, Data2
+// and Data3 little-endian, Data4 as written. Independent of the implementation's constant.
+std::array<uint8_t, 16> SerializeGuid(const char* text)
+{
+    auto hex = [&](size_t pos, size_t digits) {
+        uint32_t v = 0;
+        for (size_t i = 0; i < digits; ++i)
+        {
+            const char c = text[pos + i];
+            v = (v << 4) | static_cast<uint32_t>(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
+        }
+        return v;
+    };
+    std::array<uint8_t, 16> out{};
+    const uint32_t d1 = hex(0, 8);
+    const uint32_t d2 = hex(9, 4);
+    const uint32_t d3 = hex(14, 4);
+    for (int i = 0; i < 4; ++i)
+    {
+        out[static_cast<size_t>(i)] = static_cast<uint8_t>(d1 >> (8 * i));
+    }
+    out[4] = static_cast<uint8_t>(d2);
+    out[5] = static_cast<uint8_t>(d2 >> 8);
+    out[6] = static_cast<uint8_t>(d3);
+    out[7] = static_cast<uint8_t>(d3 >> 8);
+    const size_t d4_pos[8] = {19, 21, 24, 26, 28, 30, 32, 34};
+    for (size_t i = 0; i < 8; ++i)
+    {
+        out[8 + i] = static_cast<uint8_t>(hex(d4_pos[i], 2));
+    }
+    return out;
+}
+
+// The ATRAC3plus subformat as serialized in real .AT3 files.
+const std::array<uint8_t, 16> kAtrac3PlusGuid = SerializeGuid("E923AABF-CB58-4471-A119-FFFA01E4CE62");
+// The byte order repsp used before #89 (fields big-endian, Data3 0x4441); must be rejected.
+constexpr std::array<uint8_t, 16> kLegacyWrongGuid = {
+    0xE9, 0x23, 0xAA, 0xBF, 0xCB, 0x58, 0x44, 0x41,
+    0xA1, 0x19, 0xFF, 0xFA, 0x01, 0xE4, 0xCE, 0x62,
+};
+
 std::vector<uint8_t> BuildSyntheticAt3(uint16_t block_align,
                                        uint32_t num_frames,
                                        uint32_t end_sample,
                                        int32_t loop_start,
                                        int32_t loop_end,
                                        bool atrac3plus,
-                                       uint32_t encoder_delay = 0)
+                                       uint32_t encoder_delay = 0,
+                                       const std::array<uint8_t, 16>& guid = kAtrac3PlusGuid)
 {
     std::vector<uint8_t> out;
     PushFourCc(out, "RIFF");
@@ -113,11 +157,7 @@ std::vector<uint8_t> BuildSyntheticAt3(uint16_t block_align,
         PushU16(out, 34); // cbSize
         PushU16(out, 2048);
         PushU32(out, 3);
-        static constexpr std::array<uint8_t, 16> kGuid = {
-            0xE9, 0x23, 0xAA, 0xBF, 0xCB, 0x58, 0x44, 0x41,
-            0xA1, 0x19, 0xFF, 0xFA, 0x01, 0xE4, 0xCE, 0x62,
-        };
-        out.insert(out.end(), kGuid.begin(), kGuid.end());
+        out.insert(out.end(), guid.begin(), guid.end());
         for (int i = 0; i < 12; ++i)
         {
             out.push_back(0);
@@ -269,6 +309,17 @@ int main()
     TEST_ASSERT(CallNid5(kNidGetRemainFrame, static_cast<uint32_t>(-1), kVars) ==
                 kSceAtracErrorBadAtracId);
 
+    // The serialized GUID of real files: {E923AABF-...} starts BF AA 23 E9 58 CB 71 44.
+    TEST_ASSERT(kAtrac3PlusGuid[0] == 0xBF && kAtrac3PlusGuid[3] == 0xE9 && kAtrac3PlusGuid[6] == 0x71 &&
+                kAtrac3PlusGuid[7] == 0x44 && kAtrac3PlusGuid[8] == 0xA1 && kAtrac3PlusGuid[15] == 0x62);
+    {
+        // ATRAC3plus with the pre-#89 byte order is not ATRAC3plus.
+        const std::vector<uint8_t> wrong = BuildSyntheticAt3(0x2E8, 3, 6144, -1, -1, true, 0, kLegacyWrongGuid);
+        std::memcpy(mem.Translate(kAt3Buf), wrong.data(), wrong.size());
+        TEST_ASSERT(CallNid5(kNidSetDataAndGetId, kAt3Buf, static_cast<uint32_t>(wrong.size())) ==
+                    kSceAtracErrorUnknownFormat);
+    }
+
     const std::vector<uint8_t> at3_data = BuildSyntheticAt3(192, 3, 3072, 1024, 2047, false, 0);
     std::memcpy(mem.Translate(kAt3Buf), at3_data.data(), at3_data.size());
 
@@ -301,6 +352,16 @@ int main()
     TEST_ASSERT(CallNid5(kNidGetInternalErrorInfo, id, kVars) == 0);
     TEST_ASSERT(mem.ReadU32(kVars) == 0u);
 
+    // Whole file in memory: no second buffer; outputs zeroed. Next decode position starts at 0.
+    mem.WriteU32(kVars, 0xFFFFFFFFu);
+    mem.WriteU32(kVars + 4u, 0xFFFFFFFFu);
+    TEST_ASSERT(CallNid5(kNidGetSecondBufferInfo, id, kVars, kVars + 4u) == kSceAtracErrorNoNeedSecondBuffer);
+    TEST_ASSERT(mem.ReadU32(kVars) == 0u && mem.ReadU32(kVars + 4u) == 0u);
+    TEST_ASSERT(CallNid5(kNidGetSecondBufferInfo, 0x7Fu, kVars, kVars + 4u) == kSceAtracErrorBadAtracId);
+    mem.WriteU32(kVars, 0xFFFFFFFFu);
+    TEST_ASSERT(CallNid5(kNidGetNextDecodePosition, id, kVars) == 0);
+    TEST_ASSERT(mem.ReadU32(kVars) == 0u);
+
     std::memset(mem.Translate(kPcmOut), 0x5Au, 2048 * 4);
     for (int f = 0; f < 3; ++f)
     {
@@ -315,6 +376,7 @@ int main()
     }
     TEST_ASSERT(CallNid5(kNidDecodeData, id, kPcmOut, kVars, kVars + 4u, kVars + 8u) ==
                 kSceAtracErrorAllDataWasDecoded);
+    TEST_ASSERT(CallNid5(kNidGetNextDecodePosition, id, kVars) == kSceAtracErrorAllDataWasDecoded);
 
     TEST_ASSERT(CallNid5(kNidGetBufferInfoForReseting, id, 4000u, kVars + 16u) ==
                 kSceAtracErrorBadSample);

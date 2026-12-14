@@ -14,6 +14,13 @@
 * `atrac_probe`: 합성 파일의 GUID를 구현과 공유하지 않는 독립 상수로, 문자열 `{E923AABF-CB58-4471-A119-FFFA01E4CE62}`에서 직렬화 규칙대로 만든 바이트로 쓴다. 옛 바이트 순서는 `UNKNOWN_FORMAT`으로 거부되는지 검사한다.
 * KB 정정.
 
+### 2a. 범위 확장: 같은 BGM 경로의 함수
+
+GUID를 고친 뒤 소비자는 곧바로 미구현 `sceAtracGetSecondBufferInfo`에서 멈췄다. 같은 BGM 경로이고 PSPSDK `pspatrac3.h`에 원형과 오류 코드가 있으므로 이 issue에서 함께 구현한다(#67/#84의 측정 반복과 같은 방식).
+
+* `sceAtracGetSecondBufferInfo`: 두 번째 버퍼는 구현하지 않는다. 출력 0, `PSP_ATRAC_ERROR_NONEED_SECOND_BUFFER`(`0x80630022`). 스트리밍 핸들의 실제 답은 **미확정**이라 경고를 남긴다.
+* `sceAtracGetNextDecodePosition`: 다음에 낼 들리는 샘플 위치, 끝이면 `PSP_ATRAC_ERROR_ALLDATA_WAS_DECODED`(`0x80630024`)(**추정**).
+
 ## 3. 검증
 
 1. `atrac_probe` 통과(새 GUID로 열림, 옛 바이트 순서는 거부). 기존 probe 전부 통과.
@@ -40,6 +47,13 @@ Consumer need: [reexec/reZEROP#3](https://github.com/reexec/reZEROP/issues/3). A
   * the synthetic file's GUID is a constant independent of the implementation, built from the string `{E923AABF-CB58-4471-A119-FFFA01E4CE62}` by the serialization rule;
   * the old byte order is checked to be rejected with `UNKNOWN_FORMAT`.
 * The KB is corrected.
+
+### 2a. Scope extension: functions on the same BGM path
+
+Once the GUID was fixed, the consumer immediately stopped on the unimplemented `sceAtracGetSecondBufferInfo`. It is on the same BGM path, and PSPSDK `pspatrac3.h` gives its prototype and error codes, so it is implemented in this issue, in the measurement loop of #67/#84.
+
+* `sceAtracGetSecondBufferInfo`: second buffers are not implemented. Both outputs are 0 and the result is `PSP_ATRAC_ERROR_NONEED_SECOND_BUFFER` (`0x80630022`). The real answer for streamed handles is **unresolved**, so a warning is logged.
+* `sceAtracGetNextDecodePosition`: the next audible sample position to output, or `PSP_ATRAC_ERROR_ALLDATA_WAS_DECODED` (`0x80630024`) at the end (**inferred**).
 
 ## 3. Verification
 
