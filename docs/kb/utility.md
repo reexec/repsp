@@ -18,6 +18,7 @@ stateDiagram-v2
     FINISHED_4 --> NONE_0: GetStatus() -> 4 반환 후 NONE 전이
 ```
 
+* **현재 종류 공유 (#88, 추정)**: 대화상자 종류(`Savedata`, `MsgDialog`)들은 "현재 종류" 하나를 공유한다. 마지막으로 시작한 종류는 끝난 뒤 `GetStatus()`가 `0`이고, 다른 종류의 `GetStatus()`는 `kSceUtilityErrorInvalidStatus`(`0x80110001`)다. 아무것도 시작하지 않았으면 모두 `0`이다. 근거: 한 타이틀은 매 프레임 `MsgDialogGetStatus()`를 부르고 `0`이면 마지막 MsgDialog 결과(yes)를 다시 처리해 저장을 요청하며, `0`~`4` 밖이면 건너뛴다. 세이브 유틸리티가 돈 뒤에도 `0`을 돌려주면 저장이 끝없이 반복된다. 정확한 펌웨어 오류 값은 공개 출처가 없다(이미 다른 종류의 `Update`/`ShutdownStart`에 쓰는 값을 쓴다).
 * **확인됨 (타이틀 폴링 루프 기준)**: `InitStart` 시점에 게스트가 넘긴 구조체의 결과(`base.result`, `buttonPressed`, 출력 버퍼, 크기 정보)를 준비한 뒤 상태를 `1 (INIT)`으로 두고, 첫 `GetStatus()` 호출에서 `1`을 반환하며 `2 (VISIBLE)`로 전이한다. 이후 게스트가 `2`를 보고 `Update(n)`를 호출하면 `3 (QUIT)`으로, `3`을 보고 `ShutdownStart()`를 호출하면 `4 (FINISHED)`로, 마지막 `GetStatus()`가 `4`를 반환하고 `0 (NONE)`으로 복귀한다.
 
 ---
@@ -124,6 +125,20 @@ This document covers the `sceUtilitySavedata*` and `sceUtilityMsgDialog*` single
 ## 1. Single-Dialog State Machine
 
 Only one utility dialog may be active at a time (`kSceUtilityErrorInvalidStatus` = `0x80110001` on concurrent `InitStart`, **Inferred** from PSPSDK and verified by `utility_probe`). The state diagram above shows the transitions confirmed against the guest polling loop: `InitStart` performs the operation and enters `INIT (1)`, `GetStatus()` returns `1` and advances to `VISIBLE (2)`, `Update()` advances to `QUIT (3)`, `ShutdownStart()` advances to `FINISHED (4)`, and `GetStatus()` returns `4` before returning to `NONE (0)`.
+
+**Shared current type (#88, inferred)**: the dialog types (`Savedata`, `MsgDialog`) share one current type.
+
+* After the most recently started type finishes, its `GetStatus()` returns `0`.
+* `GetStatus()` for any other type returns `kSceUtilityErrorInvalidStatus` (`0x80110001`).
+* Before any dialog has started, every type returns `0`.
+
+Basis: one title calls `MsgDialogGetStatus()` every frame.
+
+* On `0` it re-handles the last MsgDialog result (yes) and requests a save.
+* Outside `0`..`4` it skips that handling.
+* Returning `0` even after the savedata utility has run makes the saves repeat forever.
+
+The exact firmware error value has no public source; the value used is the one already returned for wrong-type `Update`/`ShutdownStart`.
 
 ## 2. Parameter Struct Layouts
 
