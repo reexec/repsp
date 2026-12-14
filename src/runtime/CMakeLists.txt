@@ -11,5 +11,6 @@ target_sources(repsp_runtime PRIVATE
     vfs.cpp
     user_partition.cpp
     scheduler.cpp
+    stop_recoverable_mutex.cpp
     vblank_clock.cpp
 )

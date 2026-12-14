@@ -1,6 +1,7 @@
 #include "repsp/runtime/scheduler.h"
 
 #include "repsp/platform/crash_handler.h"
+#include "repsp/runtime/stop_recoverable_mutex.h"
 #include "repsp/platform/guarded_run.h"
 #include "repsp/runtime/exec_history.h"
 #include "repsp/runtime/guest_memory.h"
@@ -121,6 +122,16 @@ void RecordWakeBucket(WakeLatencyBucketStats& b, size_t bucket, uint64_t us)
         b.max_us = us;
     }
     ++b.hist[bucket];
+}
+
+// After a failed GuardedRun on this host thread: unlock the StopRecoverableMutexes the guest
+// code was holding when the stop or fault unwound past their lock guards.
+void ReleaseLocksLeftByStop(const char* where)
+{
+    for (const auto& name : ReleaseStopRecoverableMutexesHeldByCurrentThread())
+    {
+        Log(LogLevel::kWarn, "[Scheduler] Released lock '%s' left held by a stop in %s", name.c_str(), where);
+    }
 }
 
 } // namespace
@@ -578,6 +589,10 @@ void Scheduler::ThreadEntry(std::shared_ptr<GuestThread> self)
             ops_->call_guest(self->entry);
         }
     });
+    if (!res.succeeded)
+    {
+        ReleaseLocksLeftByStop(self->name.c_str());
+    }
     AbortIfMutexHeldAfterGuardedRun(res);
 
     std::unique_lock<TrackedMutex> lock(mutex_);
@@ -1442,6 +1457,10 @@ void Scheduler::DeliverPendingInterruptsLocked(std::unique_lock<TrackedMutex>& l
             {
                 ops_->call_guest(intr.entry);
             });
+            if (!guard.succeeded)
+            {
+                ReleaseLocksLeftByStop("interrupt handler");
+            }
             AbortIfMutexHeldAfterGuardedRun(guard);
             lock.lock();
             if (!guard.succeeded && guard.stopped)

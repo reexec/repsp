@@ -15,6 +15,7 @@ PSP GE는 32비트 명령어 워드(`[31:24]` opcode, `[23:0]` 24비트 인자)�
 * 정점 형식(`VTYPE`): `TEX`(2b), `COL`(3b), `NRM`(2b), `POS`(2b), `WEIGHT`(2b), `INDEX`(2b), `THROUGH`(1b, 비트 23). `THROUGH=1`이면 정점 좌표가 이미 화면 좌표로 간주되어 변환·조명 단계를 건너뜁니다.
 * 프레임버퍼(`FBP`, `FBW`, `PSM`): EDRAM(`0x04000000`, 2 MiB) 내 오프셋과 스트라이드(픽셀 단위, 보통 512), 픽셀 형식(`0=565, 1=5551, 2=4444, 3=8888`).
 * 텍스처(`TBP0`, `TBW0`, `TSIZE0`, `TMODE`, `TPSM`, `TFUNC`): 선형(`TMODE=0`)과 PSP 16바이트×8행 스위즐(`TMODE=1`)을 지원하며, 인덱스 텍스처(`T4`/`T8`)는 `CBP`/`CBPH`/`CLOAD`/`CMODE`로 로드한 CLUT를 참조합니다.
+* **메모리 끝에 걸친 텍스처**(#91): 선언된 텍스처 크기(`TSIZE`)가 메모리 영역 끝을 넘을 수 있다(예: VRAM `0x04154000`의 512×512 8888 텍스처는 `0x04254000`까지, 2 MiB VRAM 뒤 `0x54000`바이트). OpenGL 백엔드의 텍스처 캐시는 텍스처 전체를 디코딩하므로, 유효한 게스트 메모리에 완전히 든 행 묶음(선형 1행, 스위즐 8행, DXT 4행)만 디코딩하고 나머지 텍셀은 투명한 검은색(`0x00000000`)으로 두며 그 수를 센다. 내용 해시도 유효 구간만 계산한다(범위 밖이 있다고 0이 되지 않아 변화가 보인다). PSP VRAM의 2 MiB 뒤 미러는 흉내 내지 않는다(**미확정**). 소프트웨어 렌더러는 그리는 텍셀만 읽는다.
 * `SIGNAL` / `FINISH` 인터럽트: `sceGeSetCallback`으로 등록한 콜백을 GE 명령 실행 시 커널 인터럽트 큐(`Scheduler::QueueInterrupt`)에 적재하고 안전점에서 16 KiB 인터럽트 스택으로 전달합니다. `SIGNAL`과 `FINISH`는 각각 바로 뒤의 `END` 명령과 한 쌍을 이루며, `SIGNAL`+`END`는 리스트를 끝내지 않습니다.
 
 ## 3. 주소 계산 (`BASE`, `OFFSET_ADDR`, `ORIGIN_ADDR`) (**추정**: [PSPSDK `pspgu`](https://github.com/pspdev/pspsdk), [psdevwiki GE](https://www.psdevwiki.com/psp/GE); **확인됨**: `ge_probe`)
@@ -55,6 +56,12 @@ The PSP GE executes 32-bit command words (`[31:24]` opcode, `[23:0]` 24-bit argu
 * `VTYPE` encodes texture, color, normal, position, weight, index, and `THROUGH` (bit 23, skipping transform/lighting).
 * `FBP`/`FBW`/`PSM` configure the EDRAM (`0x04000000`, 2 MiB) render target and pixel format (`0=565, 1=5551, 2=4444, 3=8888`); writes outside the 2 MiB VRAM bounds are dropped and counted.
 * `TMODE` selects linear (`0`) vs PSP 16-byte × 8-row swizzled (`1`) layout; `T4`/`T8` textures resolve through `CLOAD`/`CMODE` CLUT entries.
+* **Textures running past the end of memory** (#91): a declared texture size (`TSIZE`) can run past the end of a memory region.
+  * Example: a 512×512 8888 texture at VRAM `0x04154000` reaches `0x04254000`, `0x54000` bytes past the 2 MiB VRAM.
+  * The OpenGL backend's texture cache decodes whole textures. So it decodes only the row groups (1 row linear, 8 swizzled, 4 DXT) lying wholly in valid guest memory; the remaining texels are transparent black (`0x00000000`) and are counted.
+  * The content hash covers the valid prefix too, so changes stay visible instead of the hash dropping to 0.
+  * PSP VRAM mirrors past 2 MiB are not emulated (**unresolved**).
+  * The software renderer reads only the texels it draws.
 * `SIGNAL`/`FINISH` queue guest callbacks via `Scheduler::QueueInterrupt` and deliver them on the 16 KiB kernel interrupt stack at safe points. `SIGNAL` and `FINISH` each pair with the `END` command that follows; `SIGNAL`+`END` does not terminate the list.
 
 ## 3. Address Arithmetic (`BASE`, `OFFSET_ADDR`, `ORIGIN_ADDR`) (**Inferred**: [PSPSDK `pspgu`](https://github.com/pspdev/pspsdk), [psdevwiki GE](https://www.psdevwiki.com/psp/GE); **Confirmed**: `ge_probe`)

@@ -40,6 +40,7 @@ flowchart TD
   * **규칙**: `RaiseStop`을 호출하거나 게스트 코드로 진입하기 전에는 반드시 모든 뮤텍스 잠금을 해제한다(`Scheduler::Run`의 unknown entry 경로 등 위반 지점 수정). 또한 `GuardedRun`과 `RaiseStop` 사이의 프레임에는 소멸자가 필요한 C++ 객체를 두지 않는다.
   * **경계 회수(`AbortIfMutexHeldAfterGuardedRun`)**: 스택 넘침처럼 어디서나 발생할 수 있는 오류는 규칙만으로 막을 수 없으므로, `Scheduler`의 모든 `GuardedRun` 경계(`ThreadEntry`, `DeliverPendingInterruptsLocked`)에서 현재 스레드가 아직 `TrackedMutex`를 쥐고 있으면 즉시 풀고 `Stop/fault while holding scheduler lock: <원래 이유>`를 치명 정지로 보고·기록한 뒤 `std::abort()`로 종료한다(`crash_probe`의 `mutex_held_stop` 사례로 검증됨).
   * **재잠금 감지(`TrackedMutex::lock`)**: `TrackedMutex`가 소유 호스트 스레드 ID(`owner_host_tid`)를 추적해 같은 스레드의 재잠금 시도를 감지하면, 교착이나 `system_error` 대신 즉시 정지 사유를 기록하고 `std::abort()`로 크래시 보고서를 남긴다.
+  * **정지 경계에서 풀리는 락(`StopRecoverableMutex`, #91)**: 정지와 게스트 폴트는 Windows SEH·Linux `siglongjmp`로 풀려 그 사이 C++ 소멸자가 돌지 않는다. 그래서 게스트 스레드가 HLE·GPU 코드에서 잡은 `std::unique_lock`은 풀리지 않는다. `runtime::StopRecoverableMutex`는 소유 호스트 스레드를 기록하고 전역 목록에 등록된다. `Scheduler`는 `ThreadEntry`와 인터럽트 전달에서 `GuardedRun`이 실패하면 `ReleaseStopRecoverableMutexesHeldByCurrentThread()`로 그 스레드가 쥔 것을 풀고 `Released lock '<이름>' left held by a stop in <스레드>`를 경고로 남긴다. 이후 정지 처리는 그대로라 보고서가 나온다. OpenGL 백엔드 락(`"gl"`)이 이것을 쓴다(`kernel_sched_probe` 6b로 검증됨). 예전에는 GL 구간에서의 정지가 호스트 메인 스레드를 보고서 작성 중 GL 락에서 영원히 기다리게 했다.
 
 ---
 
@@ -78,6 +79,12 @@ This document describes how `repsp` captures abnormal terminations, the stack-un
   * **Discipline**: Callers must release all mutexes before calling `RaiseStop` or entering guest code (e.g., `Scheduler::Run` unknown-entry path fixed), and keep frames between `GuardedRun` and `RaiseStop` free of non-trivial C++ destructors.
   * **Boundary recovery (`AbortIfMutexHeldAfterGuardedRun`)**: Because faults such as stack overflow can occur anywhere, every `Scheduler` `GuardedRun` boundary (`ThreadEntry`, `DeliverPendingInterruptsLocked`) checks whether the current thread still holds `TrackedMutex`; if so, it unlocks the mutex, records `Stop/fault while holding scheduler lock: <original reason>` as a fatal stop, flushes the log, and calls `std::abort()` so a crash report/dump is written on both Windows and Linux (verified by `crash_probe`'s `mutex_held_stop` case).
   * **Re-lock detection (`TrackedMutex::lock`)**: `TrackedMutex` tracks `owner_host_tid` and converts any same-thread re-lock attempt into an immediate fatal stop + `std::abort()` with crash capture rather than a hang or `system_error`.
+  * **Locks released at the stop boundary (`StopRecoverableMutex`, #91)**:
+    * Stops and guest faults unwind through Windows SEH or Linux `siglongjmp`, so the C++ destructors in between never run. A `std::unique_lock` a guest thread took in HLE or GPU code therefore stays held.
+    * `runtime::StopRecoverableMutex` records its owner host thread and registers itself in a global list.
+    * When `GuardedRun` fails in `ThreadEntry` or interrupt delivery, the `Scheduler` releases every such mutex the thread holds with `ReleaseStopRecoverableMutexesHeldByCurrentThread()`, and logs `Released lock '<name>' left held by a stop in <thread>` as a warning.
+    * Stop handling then continues unchanged, so the report appears.
+    * The OpenGL backend lock (`"gl"`) uses it (verified by `kernel_sched_probe` 6b). Before this, a stop inside a GL section left the host main thread waiting forever on the GL lock while building the report.
 
 ## 3. Input Recording Format (**Confirmed**)
 
